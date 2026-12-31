@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"golang.org/x/sys/windows"
 
@@ -14,19 +13,21 @@ import (
 )
 
 const (
-	explorerKey   = `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer`
-	advanced      = explorerKey + `\Advanced`
-	shellIcons    = `SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons`
-	contextMenu   = `HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32`
-	classicRibbon = `HKCU\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Blocked`
-	overlayFile   = "winkit-transparent.ico"
+	searchPolicy = `SOFTWARE\Policies\Microsoft\Windows\Windows Search`
+	searchPath   = `HKCU\Software\Microsoft\Windows\CurrentVersion\Search`
+	explorerKey  = `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer`
+	advanced     = explorerKey + `\Advanced`
+	shellIcons   = `SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons`
+	contextMenu  = `HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32`
+	overlayFile  = "winkit-transparent.ico"
 )
 
 type ExplorerOption struct {
-	ID       string `json:"id"`
-	Value    int    `json:"value"`
-	Admin    bool   `json:"admin"`
-	Disabled string `json:"disabled,omitempty"`
+	ID              string `json:"id"`
+	Value           int    `json:"value"`
+	Admin           bool   `json:"admin"`
+	Disabled        string `json:"disabled,omitempty"`
+	TaskbarSettings bool   `json:"taskbarSettings,omitempty"`
 }
 
 type ExplorerState struct {
@@ -37,44 +38,69 @@ type ExplorerState struct {
 type optionSpec struct {
 	id, path, name string
 	// The UI only sends the index into this closed list of registry values.
-	values             []any
-	fallback           int
-	minBuild, maxBuild uint32
+	values   []any
+	fallback int
+	minBuild uint32
 }
 
 var (
 	normal          = []any{uint32(0), uint32(1)}
 	inverse         = []any{uint32(1), uint32(0)}
 	explorerOptions = []optionSpec{
-		{"extensions", advanced, "HideFileExt", inverse, 0, 0, 0},
-		{"fullPath", explorerKey + `\CabinetState`, "FullPath", normal, 0, 0, 0},
-		{"hidden", advanced, "Hidden", []any{uint32(2), uint32(1)}, 0, 0, 0},
-		{"protect", advanced, "ShowSuperHidden", inverse, 1, 0, 0},
-		{"iconsOnly", advanced, "IconsOnly", normal, 0, 0, 0},
-		{"emptyDrives", advanced, "HideDrivesWithNoMedia", inverse, 0, 0, 0},
-		{"recent", explorerKey, "ShowRecent", normal, 1, 0, 0},
-		{"frequent", explorerKey, "ShowFrequent", normal, 1, 0, 0},
-		{"cloud", explorerKey, "ShowCloudFilesInQuickAccess", normal, 1, 22000, 0},
-		{"launch", advanced, "LaunchTo", []any{uint32(1), uint32(2), uint32(3)}, 1, 0, 0},
-		{"arrow", shellIcons, "29", []any{nil, overlayFile}, 0, 0, 0},
-		{"suffix", explorerKey + `\NamingTemplates`, "ShortcutNameTemplate", []any{nil, "%s.lnk"}, 0, 0, 0},
-		{"shield", shellIcons, "77", []any{nil, overlayFile}, 0, 0, 0},
-		{"ribbon", classicRibbon, "{e2bf9676-5f8f-435c-97eb-11607a5bedf7}", []any{nil, ""}, 0, 22000, 22000},
-		{"menu", contextMenu, "", []any{nil, ""}, 0, 22000, 0},
-		{"oneDrive", `SOFTWARE\Policies\Microsoft\Windows\OneDrive`, "DisableFileSyncNGSC", normal, 0, 0, 0},
-		{"search", `HKCU\Software\Microsoft\Windows\CurrentVersion\Search`, "SearchboxTaskbarMode", []any{uint32(0), uint32(1), uint32(2), uint32(3)}, 1, 0, 0},
-		{"autoHide", "", "", normal, 0, 0, 0},
-		{"taskView", advanced, "ShowTaskViewButton", normal, 1, 0, 0},
-		{"chat", advanced, "TaskbarMn", normal, 0, 22000, 22630},
-		{"copilot", advanced, "ShowCopilotButton", normal, 0, 22621, 22631},
-		{"widgetIcon", advanced, "TaskbarDa", normal, 1, 22000, 0},
-		{"align", advanced, "TaskbarAl", normal, 1, 22000, 0},
-		{"seconds", advanced, "ShowSecondsInSystemClock", normal, 0, 22621, 0},
-		{"combine", advanced, "TaskbarGlomLevel", []any{uint32(0), uint32(1), uint32(2)}, 0, 0, 0},
+		{"extensions", advanced, "HideFileExt", inverse, 0, 0},
+		{"fullPath", explorerKey + `\CabinetState`, "FullPath", normal, 0, 0},
+		{"hidden", advanced, "Hidden", []any{uint32(2), uint32(1)}, 0, 0},
+		{"protect", advanced, "ShowSuperHidden", inverse, 1, 0},
+		{"iconsOnly", advanced, "IconsOnly", normal, 0, 0},
+		{"emptyDrives", advanced, "HideDrivesWithNoMedia", inverse, 0, 0},
+		{"recent", explorerKey, "ShowRecent", normal, 1, 0},
+		{"frequent", explorerKey, "ShowFrequent", normal, 1, 0},
+		{"cloud", explorerKey, "ShowCloudFilesInQuickAccess", normal, 1, 22000},
+		{"launch", advanced, "LaunchTo", []any{uint32(1), uint32(2), uint32(3)}, 1, 0},
+		{"arrow", shellIcons, "29", []any{nil, overlayFile}, 0, 0},
+		{"suffix", explorerKey + `\NamingTemplates`, "ShortcutNameTemplate", []any{nil, "%s.lnk"}, 0, 0},
+		{"shield", shellIcons, "77", []any{nil, overlayFile}, 0, 0},
+		{"menu", contextMenu, "", []any{nil, ""}, 0, 22000},
+		{"oneDrive", `SOFTWARE\Policies\Microsoft\Windows\OneDrive`, "DisableFileSyncNGSC", normal, 0, 0},
+		{"search", searchPath, "SearchboxTaskbarMode", []any{uint32(0), uint32(1), uint32(2), uint32(3)}, 1, 0},
+		{"autoHide", "", "", normal, 0, 0},
+		{"taskView", advanced, "ShowTaskViewButton", normal, 1, 0},
+		{"align", advanced, "TaskbarAl", normal, 1, 22000},
+		{"seconds", advanced, "ShowSecondsInSystemClock", normal, 0, 22621},
+		{"combine", advanced, "TaskbarGlomLevel", []any{uint32(0), uint32(1), uint32(2)}, 0, 0},
 	}
 )
 
+// Remember a refusal for this process, including systems with backported
+// protections. Access is serialized by the same mutex as Explorer changes.
+var searchDenied bool
+var errSearchSettings = errors.New("请在 Windows 任务栏设置中更改搜索按钮")
+
+// Never probe a protected preference by attempting to write its current value.
+func (machine) searchInSettings(build uint32) bool {
+	if searchDenied {
+		return true
+	}
+	if build < 26100 {
+		return false
+	}
+	manager, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return true
+	}
+	defer windows.CloseServiceHandle(manager)
+	name, _ := windows.UTF16PtrFromString("UCPD")
+	service, err := windows.OpenService(manager, name, windows.SERVICE_QUERY_STATUS)
+	if err != nil {
+		return !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST)
+	}
+	defer windows.CloseServiceHandle(service)
+	var status windows.SERVICE_STATUS
+	return windows.QueryServiceStatus(service, &status) != nil || status.CurrentState == windows.SERVICE_RUNNING
+}
+
 type desktop interface {
+	searchInSettings(build uint32) bool
 	store
 	autoHide() (bool, error)
 	setAutoHide(bool) error
@@ -82,14 +108,8 @@ type desktop interface {
 
 func (d optionSpec) read(s desktop, build uint32) ExplorerOption {
 	o := ExplorerOption{ID: d.id, Admin: d.path != "" && !strings.HasPrefix(d.path, `HKCU\`)}
-	if build < d.minBuild || d.maxBuild != 0 && build > d.maxBuild || d.id == "combine" && build >= 22000 && build < 22621 {
+	if build < d.minBuild || d.id == "combine" && build >= 22000 && build < 22621 {
 		o.Disabled = "当前系统版本不支持"
-		if (d.id == "chat" || d.id == "copilot") && build > d.maxBuild {
-			o.Disabled = "请直接固定或取消固定应用"
-		}
-		if d.id == "ribbon" && build > d.maxBuild {
-			o.Disabled = "此版本不支持切换经典功能区"
-		}
 		return o
 	}
 	if d.id == "autoHide" {
@@ -100,6 +120,24 @@ func (d optionSpec) read(s desktop, build uint32) ExplorerOption {
 			o.Value = 1
 		}
 		return o
+	}
+	if d.id == "search" {
+		// A configured SearchOnTaskbarMode policy takes precedence over the
+		// user's preference. Its last two options use the opposite ordering.
+		policy, err := s.read(searchPolicy, "SearchOnTaskbarMode")
+		if err != nil {
+			o.Disabled = "无法读取搜索策略"
+			return o
+		}
+		if policy != nil {
+			names := [...]string{"隐藏", "仅搜索图标", "图标和标签", "搜索框"}
+			o.Disabled = "由系统策略管理"
+			if n, ok := policy.(uint32); ok && n < uint32(len(names)) {
+				o.Disabled = names[n] + " · 由策略管理"
+			}
+			return o
+		}
+		o.TaskbarSettings = s.searchInSettings(build)
 	}
 	raw, err := s.read(d.path, d.name)
 	if err != nil {
@@ -117,17 +155,6 @@ func (d optionSpec) read(s desktop, build uint32) ExplorerOption {
 				o.Value = i
 				o.Disabled = ""
 				break
-			}
-		}
-	}
-	if d.id == "widgetIcon" {
-		for _, def := range settings {
-			if def.id != "widgets" {
-				continue
-			}
-			item, _ := def.status(s, build, time.Now())
-			if item.Mode != "on" {
-				o.Disabled = "请先在系统设置中启用小组件"
 			}
 		}
 	}
@@ -160,6 +187,9 @@ func changeExplorer(s desktop, build uint32, admin bool, id string, index int) e
 		if before.Disabled != "" {
 			return errors.New(before.Disabled)
 		}
+		if before.TaskbarSettings {
+			return errSearchSettings
+		}
 		if before.Admin && !admin {
 			return errors.New("该选项需要管理员权限")
 		}
@@ -183,6 +213,9 @@ func changeExplorer(s desktop, build uint32, admin bool, id string, index int) e
 		}
 		if err := apply(s, edit{d.path, d.name, target}); err != nil {
 			if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+				if id == "search" {
+					return errSearchSettings
+				}
 				return fmt.Errorf("系统限制了此选项，请在 Windows 设置中调整")
 			}
 			return err
@@ -197,6 +230,10 @@ func ChangeExplorer(id string, index int) (ExplorerState, error) {
 	defer mu.Unlock()
 	build, admin := windows.RtlGetVersion().BuildNumber, sysutil.IsElevated()
 	if err := changeExplorer(machine{}, build, admin, id, index); err != nil {
+		if errors.Is(err, errSearchSettings) {
+			searchDenied = true
+			return getExplorer(machine{}, build, admin), nil
+		}
 		return ExplorerState{}, err
 	}
 	notifyExplorer()

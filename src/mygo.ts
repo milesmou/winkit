@@ -49,6 +49,7 @@ export interface ExplorerOption {
   value: number;
   admin: boolean;
   disabled?: string;
+  taskbarSettings?: boolean;
 }
 
 export interface ExplorerState {

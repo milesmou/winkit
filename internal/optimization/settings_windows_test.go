@@ -15,6 +15,7 @@ type testStore struct {
 	writes                      int
 	failAt                      int
 	ignoreWrites, missing, hide bool
+	protectedSearch             bool
 }
 
 func (s *testStore) read(path, name string) (any, error) { return s.values[path+"/"+name], nil }
@@ -33,6 +34,7 @@ func (s *testStore) write(path, name string, value any) error {
 	return nil
 }
 func (s *testStore) widgetsInstalled() (bool, error) { return !s.missing, nil }
+func (s *testStore) searchInSettings(uint32) bool    { return s.protectedSearch }
 func (s *testStore) autoHide() (bool, error)         { return s.hide, nil }
 func (s *testStore) setAutoHide(hide bool) error     { s.hide = hide; return nil }
 
@@ -206,5 +208,67 @@ func TestExplorer(t *testing.T) {
 	s.values[contextMenu+"/"] = "custom"
 	if err := changeExplorer(s, 26300, true, "menu", 1); err == nil {
 		t.Fatal("overwrote custom menu")
+	}
+}
+
+func TestTaskbarSearch(t *testing.T) {
+	const key = searchPath + "/SearchboxTaskbarMode"
+	s := &testStore{values: map[string]any{key: uint32(1)}, protectedSearch: true}
+	readSearch := func() ExplorerOption {
+		t.Helper()
+		for _, o := range getExplorer(s, 26300, false).Options {
+			if o.ID == "search" {
+				return o
+			}
+		}
+		t.Fatal("missing search")
+		return ExplorerOption{}
+	}
+	if opt := readSearch(); !opt.TaskbarSettings || opt.Value != 1 || opt.Disabled != "" {
+		t.Fatal(opt)
+	}
+	for _, admin := range []bool{false, true} {
+		if err := changeExplorer(s, 26300, admin, "search", 2); !errors.Is(err, errSearchSettings) || s.writes != 0 {
+			t.Fatal("protected mode must not write", admin, err)
+		}
+	}
+	s.values[key] = uint32(3)
+	if opt := readSearch(); opt.Value != 3 || !opt.TaskbarSettings {
+		t.Fatal("stale preference", opt)
+	}
+	s.protectedSearch = false
+	s.failAt = 1
+	if err := changeExplorer(s, 22631, false, "search", 2); !errors.Is(err, errSearchSettings) || s.values[key] != uint32(3) {
+		t.Fatal(err, s.values)
+	}
+	if err := changeExplorer(s, 22631, false, "search", 2); err != nil || s.values[key] != uint32(2) {
+		t.Fatal(err, s.values)
+	}
+	for mode, label := range []string{"隐藏", "仅搜索图标", "图标和标签", "搜索框"} {
+		s.values[searchPolicy+"/SearchOnTaskbarMode"] = uint32(mode)
+		o := readSearch()
+		if o.TaskbarSettings || !strings.Contains(o.Disabled, label) {
+			t.Fatal(mode, o)
+		}
+		if err := changeExplorer(s, 26300, true, "search", 0); err == nil || s.writes != 2 {
+			t.Fatal("policy override", mode)
+		}
+	}
+}
+
+func TestRemovedExplorerOptions(t *testing.T) {
+	s := &testStore{values: map[string]any{}}
+	for _, id := range []string{"chat", "copilot", "widgetIcon", "ribbon"} {
+		for _, option := range getExplorer(s, 22000, true).Options {
+			if option.ID == id {
+				t.Fatal("removed option is still visible", id)
+			}
+		}
+		if err := changeExplorer(s, 22000, true, id, 1); err == nil || s.writes != 0 {
+			t.Fatal("removed option is writable", id)
+		}
+	}
+	if s.item("widgets").Mode != "on" {
+		t.Fatal("system widget option was removed")
 	}
 }

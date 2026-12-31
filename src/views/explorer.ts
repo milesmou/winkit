@@ -18,7 +18,6 @@ const files: Row[] = [
 ];
 const appearance: Row[] = [
   ["menu", "右键菜单风格", ["Win11 现代菜单", "Win10 经典菜单"]],
-  ["ribbon", "Win10 资源管理器风格"],
   ["arrow", "移除快捷方式小箭头"],
   ["suffix", "创建快捷方式时不加“快捷方式”"],
   ["shield", "移除程序图标上的盾牌标识"],
@@ -31,9 +30,6 @@ const taskbar: Row[] = [
   ["autoHide", "自动隐藏任务栏"],
   ["taskView", "任务视图"],
   ["seconds", "系统托盘时钟显示秒数"],
-  ["widgetIcon", "小组件图标"],
-  ["chat", "聊天"],
-  ["copilot", "Copilot"],
 ];
 
 type Shortcut = [string, string, string];
@@ -60,6 +56,13 @@ export function drawExplorer(root: HTMLElement, state: ExplorerState) {
     const unavailable = !opt || opt.disabled;
     const needsAdmin = opt?.admin && !state.isAdmin;
     const index = opt?.value ?? 0;
+    if (opt?.taskbarSettings && !unavailable) {
+      return `<div class="ex-row" data-ex-option="search">
+        <span>搜索按钮</span>
+        <span class="ex-search-value">${choices?.[index] ?? ""}</span>
+        <button id="ex-search" class="btn btn-sm" data-ex-action="taskbar" aria-label="在 Windows 任务栏设置中更改搜索按钮" title="任务栏项目 → 搜索">去设置 ${icons.external}</button>
+      </div>`;
+    }
     const control = choices
       ? selectField("ex-" + id, name, choices.map((title, i) => `<option value="${i}" ${i === index ? "selected" : ""}>${title}</option>`).join(""))
       : toggle("ex-" + id, name, index === 1);

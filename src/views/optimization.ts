@@ -171,7 +171,12 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
       const state = await OptimizationService.setExplorer(id, next);
       if (signal.aborted) return;
       renderDesktop(state);
-      if (state.options.find(o => o.id === id)?.value !== next) showToast("设置未生效，请检查系统策略", "error");
+      const actual = state.options.find(o => o.id === id);
+      if (actual?.taskbarSettings) {
+        showToast("请在“任务栏项目 → 搜索”中选择显示方式，返回后自动刷新。", "info", 5000);
+      } else if (actual?.value !== next) {
+        showToast("设置未生效，请检查系统策略", "error");
+      }
     } catch (err) {
       if (!signal.aborted) showToast(String(err).replace(/^CallError: /, ""), "error");
     } finally {
