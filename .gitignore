@@ -1,0 +1,15 @@
+node_modules/
+/dist/
+/build/
+/.mygo/
+mygo_windows_*.syso
+
+# Local development and private data
+/.agents/
+.env
+.env.*
+!.env.example
+*.log
+*.reg
+*.pfx
+*.p12

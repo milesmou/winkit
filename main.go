@@ -1,0 +1,953 @@
+package main
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"log"
+	"math"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/egoist/mygo"
+	"golang.org/x/sys/windows"
+
+	"winkit/internal/config"
+	"winkit/internal/keymap"
+	"winkit/internal/optimization"
+	"winkit/internal/palette"
+	"winkit/internal/sysutil"
+	"winkit/internal/uninstaller"
+)
+
+// NavPayload instructs the main window to switch to a specific tab and optional search filter.
+type NavPayload struct {
+	Tab    string `json:"tab"`
+	Search string `json:"search,omitempty"`
+}
+
+// OverviewState summarizes the overall WinKit runtime & configuration state.
+type OverviewState struct {
+	Version         string        `json:"version"`
+	GoVersion       string        `json:"goVersion"`
+	IsAdmin         bool          `json:"isAdmin"`
+	OpenAtLogin     bool          `json:"openAtLogin"`
+	PaletteShortcut string        `json:"paletteShortcut"`
+	ActiveShortcut  string        `json:"activeShortcut"`
+	ShortcutActive  bool          `json:"shortcutActive"`
+	ShortcutError   string        `json:"shortcutError,omitempty"`
+	Theme           string        `json:"theme"`
+	IndexedApps     int           `json:"indexedApps"`
+	KeymapStatus    keymap.Status `json:"keymapStatus"`
+	DataDir         string        `json:"dataDir"`
+	ShowSystemApps  bool          `json:"showSystemApps"`
+	TrashLeftovers  bool          `json:"trashLeftovers"`
+}
+
+// KeymapState bundles engine status and all configured remap rules.
+type KeymapState struct {
+	Status         keymap.Status          `json:"status"`
+	KeyRemaps      []config.KeyRemap      `json:"keyRemaps"`
+	ShortcutRemaps []config.ShortcutRemap `json:"shortcutRemaps"`
+}
+
+// Events emitted from Go to frontend pages.
+var (
+	PaletteOpened = mygo.NewEvent[bool]("palette:opened")
+	NavigateTab   = mygo.NewEvent[NavPayload]("nav:tab")
+	KeymapChanged = mygo.NewEvent[keymap.Status]("keymap:changed")
+)
+
+type winKitApp struct {
+	mu             sync.RWMutex
+	store          *config.Store
+	paletteEngine  *palette.Engine
+	keymapEngine   *keymap.Engine
+	mainWin        *mygo.Window
+	panelWin       *mygo.Window
+	tray           *mygo.Tray
+	trayMenu       *mygo.Menu
+	activeShortcut string
+	quitting       bool
+	restarting     atomic.Bool
+	iconCache      sync.Map // path -> data URI
+}
+
+var app = &winKitApp{
+	keymapEngine: keymap.NewEngine(),
+}
+
+// ---- Bound Services ----
+
+// AppService exposes general WinKit controls, settings, and window navigation.
+type AppService struct{}
+
+// GetOverview returns live status and configuration for the Overview dashboard.
+func (AppService) GetOverview() OverviewState {
+	cfg := app.store.Get()
+	app.mu.RLock()
+	activeSC := app.activeShortcut
+	app.mu.RUnlock()
+	var scErr string
+	if activeSC == "" {
+		scErr = "未能注册全局快捷键，请在下方更换组合键。"
+	} else if activeSC != cfg.PaletteShortcut {
+		scErr = fmt.Sprintf("%s 暂不可用，本次使用 %s。下次启动将重试 %s。", cfg.PaletteShortcut, activeSC, cfg.PaletteShortcut)
+	}
+
+	return OverviewState{
+		Version:         "0.1.0",
+		GoVersion:       runtime.Version(),
+		IsAdmin:         sysutil.IsElevated(),
+		OpenAtLogin:     mygo.App.OpenAtLogin(),
+		PaletteShortcut: cfg.PaletteShortcut,
+		ActiveShortcut:  activeSC,
+		ShortcutActive:  activeSC != "",
+		ShortcutError:   scErr,
+		Theme:           cfg.Theme,
+		IndexedApps:     app.paletteEngine.AppCount(),
+		KeymapStatus:    app.keymapEngine.Status(),
+		DataDir:         app.store.Dir(),
+		ShowSystemApps:  cfg.ShowSystemApps,
+		TrashLeftovers:  cfg.TrashLeftovers,
+	}
+}
+
+// UpdatePaletteShortcut changes the global hotkey that summons the Command Palette.
+func (AppService) UpdatePaletteShortcut(shortcut string) (OverviewState, error) {
+	sc := strings.TrimSpace(shortcut)
+	if sc == "" {
+		return AppService{}.GetOverview(), fmt.Errorf("快捷键不能为空")
+	}
+	if err := app.registerPaletteShortcut(sc); err != nil {
+		return AppService{}.GetOverview(), err
+	}
+	_, err := app.store.Update(func(s *config.Settings) {
+		s.PaletteShortcut = sc
+	})
+	app.syncTrayMenu()
+	return AppService{}.GetOverview(), err
+}
+
+// SetTheme switches between "system", "light", and "dark".
+func (AppService) SetTheme(theme string) (OverviewState, error) {
+	switch theme {
+	case "light":
+		mygo.Theme.SetSource(mygo.ThemeLight)
+	case "dark":
+		mygo.Theme.SetSource(mygo.ThemeDark)
+	default:
+		theme = "system"
+		mygo.Theme.SetSource(mygo.ThemeSystem)
+	}
+	_, err := app.store.Update(func(s *config.Settings) {
+		s.Theme = theme
+	})
+	return AppService{}.GetOverview(), err
+}
+
+// SetOpenAtLogin enables or disables starting WinKit when Windows signs in.
+func (AppService) SetOpenAtLogin(enabled bool) (OverviewState, error) {
+	err := mygo.App.SetOpenAtLogin(enabled)
+	app.syncTrayMenu()
+	return AppService{}.GetOverview(), err
+}
+
+// SetUninstallerPrefs updates uninstaller preference flags.
+func (AppService) SetUninstallerPrefs(showSystem bool, trashLeftovers bool) (OverviewState, error) {
+	_, err := app.store.Update(func(s *config.Settings) {
+		s.ShowSystemApps = showSystem
+		s.TrashLeftovers = trashLeftovers
+	})
+	return AppService{}.GetOverview(), err
+}
+
+// OpenPalette displays the floating Command Palette panel.
+func (AppService) OpenPalette() {
+	app.showPalette()
+}
+
+// HidePalette hides the floating Command Palette panel.
+func (AppService) HidePalette() {
+	app.hidePalette()
+}
+
+// ShowMainWindow brings the main WinKit window to front on the requested tab.
+func (AppService) ShowMainWindow(tab string, search string) {
+	app.openMainWindow(tab, search)
+}
+
+// RelaunchAsAdmin restarts WinKit with Administrator privileges via UAC.
+func (AppService) RelaunchAsAdmin() error {
+	return relaunchAsAdmin("")
+}
+
+func relaunchAsAdmin(page string) error {
+	if sysutil.IsElevated() {
+		return nil
+	}
+	if !app.restarting.CompareAndSwap(false, true) {
+		return fmt.Errorf("正在以管理员身份重启，请稍候")
+	}
+	// Keep the current session usable until Windows accepts the UAC prompt.
+	// The normal quit handler stops the keyboard hook.
+	if err := sysutil.RelaunchAsAdmin(page); err != nil {
+		app.restarting.Store(false)
+		return err
+	}
+	mygo.App.Quit()
+	return nil
+}
+
+// OpenDataDir opens WinKit's configuration and backup directory in Explorer.
+func (AppService) OpenDataDir() error {
+	return mygo.Shell.OpenPath(app.store.Dir())
+}
+
+// OptimizationService reads and changes local Windows settings.
+type OptimizationService struct{}
+
+func (OptimizationService) GetState() optimization.State {
+	return optimization.Read()
+}
+
+func (OptimizationService) SetEnabled(id string, enabled bool) (optimization.State, error) {
+	return optimization.Change(id, enabled)
+}
+
+func (OptimizationService) GetExplorer() optimization.ExplorerState {
+	return optimization.ReadExplorer()
+}
+
+func (OptimizationService) SetExplorer(id string, index int) (optimization.ExplorerState, error) {
+	return optimization.ChangeExplorer(id, index)
+}
+
+func (OptimizationService) ExplorerAction(id string) error {
+	return optimization.ExplorerAction(id)
+}
+
+func (OptimizationService) OpenWidgetStore() error {
+	if err := mygo.Shell.OpenExternal("ms-windows-store://pdp/?ProductId=9MSSGKG348SP"); err != nil {
+		return mygo.Shell.OpenExternal("https://apps.microsoft.com/detail/9mssgkg348sp")
+	}
+	return nil
+}
+
+func (OptimizationService) OpenWidgetPolicy() error {
+	dir, err := windows.GetSystemDirectory()
+	if err != nil {
+		return err
+	}
+	file := filepath.Join(dir, "gpedit.msc")
+	if _, err := os.Stat(file); err != nil {
+		return fmt.Errorf("此版本没有本地组策略编辑器，请联系设备管理员")
+	}
+	return mygo.Shell.OpenPath(file)
+}
+
+func (OptimizationService) OpenUpdates() error {
+	return mygo.Shell.OpenExternal("ms-settings:windowsupdate")
+}
+
+func (OptimizationService) OpenSmartAppControl() error {
+	if err := mygo.Shell.OpenExternal("windowsdefender://appbrowser"); err != nil {
+		return mygo.Shell.OpenExternal("ms-settings:windowsdefender")
+	}
+	return nil
+}
+
+func (OptimizationService) RelaunchAsAdmin(explorer bool) error {
+	if explorer {
+		return relaunchAsAdmin("explorer")
+	}
+	return relaunchAsAdmin("optimization")
+}
+
+// PaletteService powers the floating Command Palette panel.
+type PaletteService struct{}
+
+// Search returns ranked Command Palette results for query.
+func (PaletteService) Search(query string) []palette.ResultItem {
+	return app.paletteEngine.Search(query)
+}
+
+// Execute runs the chosen Command Palette result.
+func (PaletteService) Execute(item palette.ResultItem) (string, error) {
+	return app.paletteEngine.Execute(item)
+}
+
+// GetIcon returns a base64 PNG data URI for an app path.
+func (PaletteService) GetIcon(path string) string {
+	return app.paletteEngine.GetIcon(path)
+}
+
+// Refresh triggers an asynchronous reload of installed apps.
+func (PaletteService) Refresh() {
+	app.paletteEngine.RefreshApps()
+}
+
+// KeymapService manages Keyboard Manager rules and hook state.
+type KeymapService struct{}
+
+// GetState returns the current Keyboard Manager status and all rules.
+func (KeymapService) GetState() KeymapState {
+	cfg := app.store.Get()
+	return KeymapState{
+		Status:         app.keymapEngine.Status(),
+		KeyRemaps:      cfg.KeyRemaps,
+		ShortcutRemaps: cfg.ShortcutRemaps,
+	}
+}
+
+// GetKeyOptions returns all supported virtual key choices for pickers.
+func (KeymapService) GetKeyOptions() []keymap.KeyOption {
+	return keymap.AllKeyOptions()
+}
+
+// SetEnabled turns the global low-level keyboard remapping engine on or off.
+func (KeymapService) SetEnabled(enabled bool) (KeymapState, error) {
+	cfg, err := app.store.Update(func(s *config.Settings) {
+		s.KeymapEnabled = enabled
+	})
+	if err != nil {
+		return KeymapService{}.GetState(), err
+	}
+	applyErr := app.keymapEngine.Apply(cfg.KeymapEnabled, cfg.KeyRemaps, cfg.ShortcutRemaps)
+	app.syncTrayMenu()
+	KeymapChanged.Broadcast(app.keymapEngine.Status())
+	return KeymapService{}.GetState(), applyErr
+}
+
+// SaveKeyRemap adds or updates a single-key remap rule.
+func (KeymapService) SaveKeyRemap(rule config.KeyRemap) (KeymapState, error) {
+	if err := keymap.ValidateKeyRemap(rule); err != nil {
+		return KeymapService{}.GetState(), err
+	}
+	if rule.ID == "" {
+		rule.ID = newRuleID("k")
+	}
+	cfg, err := app.store.Update(func(s *config.Settings) {
+		for i := range s.KeyRemaps {
+			if s.KeyRemaps[i].ID == rule.ID {
+				s.KeyRemaps[i] = rule
+				return
+			}
+		}
+		s.KeyRemaps = append(s.KeyRemaps, rule)
+	})
+	if err != nil {
+		return KeymapService{}.GetState(), err
+	}
+	applyErr := app.keymapEngine.Apply(cfg.KeymapEnabled, cfg.KeyRemaps, cfg.ShortcutRemaps)
+	KeymapChanged.Broadcast(app.keymapEngine.Status())
+	return KeymapService{}.GetState(), applyErr
+}
+
+// DeleteKeyRemap removes a single-key remap rule by ID.
+func (KeymapService) DeleteKeyRemap(id string) (KeymapState, error) {
+	cfg, err := app.store.Update(func(s *config.Settings) {
+		out := s.KeyRemaps[:0]
+		for _, r := range s.KeyRemaps {
+			if r.ID != id {
+				out = append(out, r)
+			}
+		}
+		s.KeyRemaps = out
+	})
+	if err != nil {
+		return KeymapService{}.GetState(), err
+	}
+	applyErr := app.keymapEngine.Apply(cfg.KeymapEnabled, cfg.KeyRemaps, cfg.ShortcutRemaps)
+	KeymapChanged.Broadcast(app.keymapEngine.Status())
+	return KeymapService{}.GetState(), applyErr
+}
+
+// ToggleKeyRemap enables or disables one single-key rule.
+func (KeymapService) ToggleKeyRemap(id string, enabled bool) (KeymapState, error) {
+	cfg, err := app.store.Update(func(s *config.Settings) {
+		for i := range s.KeyRemaps {
+			if s.KeyRemaps[i].ID == id {
+				s.KeyRemaps[i].Enabled = enabled
+				break
+			}
+		}
+	})
+	if err != nil {
+		return KeymapService{}.GetState(), err
+	}
+	applyErr := app.keymapEngine.Apply(cfg.KeymapEnabled, cfg.KeyRemaps, cfg.ShortcutRemaps)
+	KeymapChanged.Broadcast(app.keymapEngine.Status())
+	return KeymapService{}.GetState(), applyErr
+}
+
+// SaveShortcutRemap adds or updates a shortcut remap rule.
+func (KeymapService) SaveShortcutRemap(rule config.ShortcutRemap) (KeymapState, error) {
+	if err := keymap.ValidateShortcutRemap(rule); err != nil {
+		return KeymapService{}.GetState(), err
+	}
+	if rule.ID == "" {
+		rule.ID = newRuleID("s")
+	}
+	cfg, err := app.store.Update(func(s *config.Settings) {
+		for i := range s.ShortcutRemaps {
+			if s.ShortcutRemaps[i].ID == rule.ID {
+				s.ShortcutRemaps[i] = rule
+				return
+			}
+		}
+		s.ShortcutRemaps = append(s.ShortcutRemaps, rule)
+	})
+	if err != nil {
+		return KeymapService{}.GetState(), err
+	}
+	applyErr := app.keymapEngine.Apply(cfg.KeymapEnabled, cfg.KeyRemaps, cfg.ShortcutRemaps)
+	KeymapChanged.Broadcast(app.keymapEngine.Status())
+	return KeymapService{}.GetState(), applyErr
+}
+
+// DeleteShortcutRemap removes a shortcut remap rule by ID.
+func (KeymapService) DeleteShortcutRemap(id string) (KeymapState, error) {
+	cfg, err := app.store.Update(func(s *config.Settings) {
+		out := s.ShortcutRemaps[:0]
+		for _, r := range s.ShortcutRemaps {
+			if r.ID != id {
+				out = append(out, r)
+			}
+		}
+		s.ShortcutRemaps = out
+	})
+	if err != nil {
+		return KeymapService{}.GetState(), err
+	}
+	applyErr := app.keymapEngine.Apply(cfg.KeymapEnabled, cfg.KeyRemaps, cfg.ShortcutRemaps)
+	KeymapChanged.Broadcast(app.keymapEngine.Status())
+	return KeymapService{}.GetState(), applyErr
+}
+
+// ToggleShortcutRemap enables or disables one shortcut rule.
+func (KeymapService) ToggleShortcutRemap(id string, enabled bool) (KeymapState, error) {
+	cfg, err := app.store.Update(func(s *config.Settings) {
+		for i := range s.ShortcutRemaps {
+			if s.ShortcutRemaps[i].ID == id {
+				s.ShortcutRemaps[i].Enabled = enabled
+				break
+			}
+		}
+	})
+	if err != nil {
+		return KeymapService{}.GetState(), err
+	}
+	applyErr := app.keymapEngine.Apply(cfg.KeymapEnabled, cfg.KeyRemaps, cfg.ShortcutRemaps)
+	KeymapChanged.Broadcast(app.keymapEngine.Status())
+	return KeymapService{}.GetState(), applyErr
+}
+
+// AddPreset inserts a popular ready-made remap rule.
+func (KeymapService) AddPreset(presetID string) (KeymapState, error) {
+	switch presetID {
+	case "caps-to-esc":
+		return KeymapService{}.SaveKeyRemap(config.KeyRemap{
+			Enabled: true, FromKey: "CapsLock", ToKey: "Esc", Note: "Caps Lock → Esc（Vim/开发常用）",
+		})
+	case "caps-to-ctrl":
+		return KeymapService{}.SaveKeyRemap(config.KeyRemap{
+			Enabled: true, FromKey: "CapsLock", ToKey: "LCtrl", Note: "Caps Lock → Left Ctrl",
+		})
+	case "prtsc-to-snip":
+		return KeymapService{}.SaveShortcutRemap(config.ShortcutRemap{
+			Enabled: true, FromCombo: "Alt+A", ToCombo: "Win+Shift+S", Note: "Alt+A → 系统截图工具",
+		})
+	default:
+		return KeymapService{}.GetState(), fmt.Errorf("未知预设: %s", presetID)
+	}
+}
+
+// UninstallerService powers the Geek Uninstaller-style Deep Uninstaller module.
+type UninstallerService struct{}
+
+// ListWin32 returns installed Win32 desktop applications.
+func (UninstallerService) ListWin32(includeSystem bool) ([]uninstaller.AppEntry, error) {
+	return uninstaller.ListWin32Apps(includeSystem)
+}
+
+// ListUWP returns installed Microsoft Store (UWP/AppX) applications.
+func (UninstallerService) ListUWP(includeSystem bool) ([]uninstaller.AppEntry, error) {
+	return uninstaller.ListUWPApps(includeSystem)
+}
+
+// GetAppIcon extracts and caches an application's icon as a PNG data URI.
+func (UninstallerService) GetAppIcon(iconPath string) string {
+	if iconPath == "" {
+		return ""
+	}
+	if v, ok := app.iconCache.Load(iconPath); ok {
+		return v.(string)
+	}
+	uri := ""
+	if data, err := mygo.Shell.FileIcon(iconPath, 32); err == nil && len(data) > 0 {
+		uri = "data:image/png;base64," + base64.StdEncoding.EncodeToString(data)
+	}
+	app.iconCache.Store(iconPath, uri)
+	return uri
+}
+
+// Uninstall runs an application's uninstaller and automatically scans for leftovers afterwards.
+func (UninstallerService) Uninstall(entry uninstaller.AppEntry, quiet bool) (uninstaller.ScanResult, error) {
+	if err := uninstaller.RunUninstall(entry, quiet); err != nil {
+		return uninstaller.ScanResult{}, err
+	}
+	return uninstaller.ScanLeftovers(entry), nil
+}
+
+// CleanLeftovers removes selected residual items safely (Recycle Bin + .reg backup).
+func (UninstallerService) CleanLeftovers(req uninstaller.CleanRequest) uninstaller.CleanResult {
+	backupDir := filepath.Join(app.store.Dir(), "backups")
+	return uninstaller.CleanLeftovers(req, backupDir)
+}
+
+// ForceRemove only removes the listing. The program may still be installed.
+func (UninstallerService) ForceRemove(entry uninstaller.AppEntry) error {
+	_, err := uninstaller.ForceRemoveRegistryEntry(entry, filepath.Join(app.store.Dir(), "backups"))
+	return err
+}
+
+// OpenInstallDir opens the app's install location in File Explorer.
+func (UninstallerService) OpenInstallDir(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("未记录安装目录")
+	}
+	return mygo.Shell.OpenPath(path)
+}
+
+// OpenRegistryKey opens Windows Registry Editor directly at the app's Uninstall key.
+func (UninstallerService) OpenRegistryKey(regPath string) error {
+	if strings.TrimSpace(regPath) == "" {
+		return fmt.Errorf("该应用没有关联的注册表路径")
+	}
+	return sysutil.OpenRegeditAtKey(regPath)
+}
+
+// OpenBackupDir opens a leftover registry backup folder in Explorer.
+func (UninstallerService) OpenBackupDir(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return mygo.Shell.OpenPath(filepath.Join(app.store.Dir(), "backups"))
+	}
+	return mygo.Shell.OpenPath(path)
+}
+
+// ---- App Lifecycle & Windows ----
+
+func (a *winKitApp) ready(relaunched bool) {
+	dataDir, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil || dataDir == "" {
+		dataDir = filepath.Join(os.Getenv("APPDATA"), "WinKit")
+	}
+	a.store = config.NewStore(dataDir)
+	cfg := a.store.Get()
+
+	// Apply saved theme
+	switch cfg.Theme {
+	case "light":
+		mygo.Theme.SetSource(mygo.ThemeLight)
+	case "dark":
+		mygo.Theme.SetSource(mygo.ThemeDark)
+	default:
+		mygo.Theme.SetSource(mygo.ThemeSystem)
+	}
+
+	// Initialize Command Palette engine
+	a.paletteEngine = palette.NewEngine(palette.Callbacks{
+		HidePanel:   a.hidePalette,
+		OpenMainTab: a.openMainWindow,
+		IsKeymapEnabled: func() bool {
+			return a.keymapEngine.Status().Enabled
+		},
+		ToggleKeymap: func() (bool, error) {
+			cur := a.store.Get().KeymapEnabled
+			st, err := KeymapService{}.SetEnabled(!cur)
+			return st.Status.Enabled, err
+		},
+	})
+	a.paletteEngine.RefreshApps()
+
+	// Start Keyboard Manager if enabled in config
+	if cfg.KeymapEnabled {
+		if err := a.keymapEngine.Apply(true, cfg.KeyRemaps, cfg.ShortcutRemaps); err != nil {
+			log.Printf("keymap init: %v", err)
+		}
+	}
+
+	// Create the hidden command palette with a single native rounded edge.
+	a.panelWin = mygo.NewWindow(mygo.WindowOptions{
+		Title:           "WinKit Command Palette",
+		Panel:           true,
+		Hidden:          true,
+		Frameless:       true,
+		CornerRadius:    8, // DWM owns the outer clip, including at fractional DPI.
+		Width:           680,
+		Height:          460,
+		DisableResize:   true,
+		BackgroundColor: "light-dark(#fbfcff, #191e29)",
+		URL:             "/?mode=palette",
+	})
+	sysutil.HideWindowBorder(a.panelWin.NativeHandle())
+	a.panelWin.OnClose(func(e *mygo.CloseEvent) {
+		if a.quitting {
+			return
+		}
+		e.PreventDefault()
+		a.panelWin.Hide()
+	})
+	a.panelWin.OnBlur(func() {
+		a.panelWin.Hide()
+	})
+
+	// Create Main Win11 Fluent Console Window (Win11 Mica + Hidden Title Bar with native Win11 window buttons)
+	mainURL := "/"
+	if relaunched && sysutil.ReopensOptimization(os.Args[1:]) {
+		mainURL = "/?tab=optimization"
+		if sysutil.ReopensExplorer(os.Args[1:]) {
+			mainURL += "&section=explorer"
+		}
+	}
+	a.mainWin = mygo.NewWindow(mygo.WindowOptions{
+		Title:           "WinKit",
+		Hidden:          !relaunched && mygo.App.WasOpenedAtLogin(),
+		TitleBarStyle:   mygo.TitleBarHidden,
+		TitleBarHeight:  42,
+		Transparent:     true,
+		Vibrancy:        mygo.VibrancyMica,
+		Width:           1080,
+		Height:          720,
+		MinWidth:        820,
+		MinHeight:       540,
+		StateKey:        "main",
+		BackgroundColor: "light-dark(#f3f3f3, #202020)",
+		URL:             mainURL,
+	})
+	a.mainWin.SetIcon(buildAppIcon(64))
+	a.mainWin.OnClose(func(e *mygo.CloseEvent) {
+		if a.quitting {
+			return
+		}
+		e.PreventDefault()
+		a.mainWin.Hide()
+	})
+
+	registerStartupShortcut(cfg.PaletteShortcut, a.registerPaletteShortcut)
+	a.setupTray()
+	if relaunched {
+		a.openMainWindow("", "")
+	}
+}
+
+// A conflict should not replace the saved preference on the next launch.
+func registerStartupShortcut(preferred string, register func(string) error) {
+	seen := make(map[string]bool)
+	for _, sc := range []string{preferred, config.DefaultPaletteShortcut, "Alt+Shift+Space", "Ctrl+Alt+Space"} {
+		if sc == "" || seen[sc] {
+			continue
+		}
+		seen[sc] = true
+		if register(sc) == nil {
+			return
+		}
+	}
+}
+
+func (a *winKitApp) registerPaletteShortcut(shortcut string) error {
+	a.mu.RLock()
+	old := a.activeShortcut
+	a.mu.RUnlock()
+	if old == shortcut && shortcut != "" {
+		return nil
+	}
+
+	// Retain the working shortcut if the requested one is already taken.
+	if err := mygo.GlobalShortcut.Register(shortcut, a.togglePalette); err != nil {
+		return fmt.Errorf("快捷键 %s 已被占用或注册失败: %w", shortcut, err)
+	}
+	if old != "" {
+		mygo.GlobalShortcut.Unregister(old)
+	}
+	a.mu.Lock()
+	a.activeShortcut = shortcut
+	a.mu.Unlock()
+	return nil
+}
+
+func (a *winKitApp) togglePalette() {
+	if a.panelWin == nil {
+		return
+	}
+	if a.panelWin.IsVisible() {
+		a.panelWin.Hide()
+	} else {
+		a.showPalette()
+	}
+}
+
+func (a *winKitApp) showPalette() {
+	if a.panelWin == nil {
+		return
+	}
+	d := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
+	w, h := a.panelWin.Size()
+	x := d.WorkArea.X + (d.WorkArea.Width-w)/2
+	y := d.WorkArea.Y + (d.WorkArea.Height-h)/4
+	a.panelWin.SetPosition(x, y)
+	a.paletteEngine.RefreshApps()
+	a.panelWin.Show()
+	a.panelWin.Focus()
+	_ = PaletteOpened.Emit(a.panelWin, true)
+}
+
+func (a *winKitApp) hidePalette() {
+	if a.panelWin != nil {
+		a.panelWin.Hide()
+	}
+}
+
+func (a *winKitApp) openMainWindow(tab string, search string) {
+	if a.mainWin == nil {
+		return
+	}
+	if a.mainWin.IsMinimized() {
+		a.mainWin.Restore()
+	}
+	a.mainWin.Show()
+	a.mainWin.Focus()
+	if tab != "" {
+		_ = NavigateTab.Emit(a.mainWin, NavPayload{Tab: tab, Search: search})
+	}
+}
+
+func (a *winKitApp) setupTray() {
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		a.keymapEngine.Stop()
+		if a.tray != nil {
+			a.tray.Destroy()
+		}
+	})
+	tray, err := mygo.NewTray(mygo.TrayOptions{
+		ID:      "winkit-tray",
+		Icon:    buildAppIcon(32),
+		ToolTip: "WinKit — Windows 轻量效率工具",
+	})
+	if err != nil {
+		log.Printf("tray init: %v", err)
+		return
+	}
+	a.tray = tray
+	a.syncTrayMenu()
+	tray.OnClick(func() {
+		a.openMainWindow("", "")
+	})
+}
+
+func (a *winKitApp) syncTrayMenu() {
+	if a.tray == nil {
+		return
+	}
+	cfg := a.store.Get()
+	a.mu.RLock()
+	activeShortcut := a.activeShortcut
+	a.mu.RUnlock()
+	items := []*mygo.MenuItem{
+		{
+			Label:       "打开命令面板",
+			Accelerator: activeShortcut,
+			Click:       func(*mygo.MenuItem, *mygo.Window) { a.showPalette() },
+		},
+		{
+			Label: "打开 WinKit 主界面",
+			Click: func(*mygo.MenuItem, *mygo.Window) { a.openMainWindow("overview", "") },
+		},
+		mygo.Separator(),
+		{
+			ID:      "keymap-toggle",
+			Label:   "启用键盘映射",
+			Type:    mygo.MenuItemCheckbox,
+			Checked: cfg.KeymapEnabled,
+			Click: func(it *mygo.MenuItem, _ *mygo.Window) {
+				go func() { _, _ = KeymapService{}.SetEnabled(it.Checked) }()
+			},
+		},
+		{
+			Label: "深度卸载器",
+			Click: func(*mygo.MenuItem, *mygo.Window) { a.openMainWindow("uninstaller", "") },
+		},
+		mygo.Separator(),
+		{
+			Label: "优化设置",
+			Click: func(*mygo.MenuItem, *mygo.Window) { a.openMainWindow("optimization", "") },
+		},
+		{
+			ID:      "login-toggle",
+			Label:   "开机自动启动",
+			Type:    mygo.MenuItemCheckbox,
+			Checked: mygo.App.OpenAtLogin(),
+			Click: func(it *mygo.MenuItem, _ *mygo.Window) {
+				_ = mygo.App.SetOpenAtLogin(it.Checked)
+			},
+		},
+	}
+	if !sysutil.IsElevated() {
+		items = append(items, &mygo.MenuItem{
+			Label: "以管理员身份重启",
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				go func() { _ = AppService{}.RelaunchAsAdmin() }()
+			},
+		})
+	}
+	items = append(items, mygo.Separator(), &mygo.MenuItem{Label: "退出 WinKit", Role: mygo.RoleQuit})
+
+	a.trayMenu = mygo.NewMenu(items)
+	a.tray.SetMenu(a.trayMenu)
+}
+
+func newRuleID(prefix string) string {
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	return prefix + "_" + hex.EncodeToString(b[:])
+}
+
+// buildAppIcon procedurally renders a crisp Win11 Fluent rounded-square app icon PNG.
+func buildAppIcon(size int) []byte {
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+	radius := float64(size) * 0.24
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			fx, fy := float64(x)+0.5, float64(y)+0.5
+			if !insideRoundedRect(fx, fy, float64(size), float64(size), radius) {
+				continue
+			}
+			// Win11 Fluent Azure gradient (#0078D4 -> #4CC2FF)
+			t := (fx + fy) / (2 * float64(size))
+			r := uint8(0 + t*76)
+			g := uint8(103 + t*91)
+			b := uint8(192 + t*63)
+			img.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: b, A: 255})
+		}
+	}
+
+	// Draw crisp white "W" / command bolt glyph in the center
+	cx, cy := float64(size)/2, float64(size)/2
+	stroke := math.Max(1.6, float64(size)*0.085)
+	segs := [][4]float64{
+		{cx - float64(size)*0.24, cy - float64(size)*0.18, cx - float64(size)*0.13, cy + float64(size)*0.19},
+		{cx - float64(size)*0.13, cy + float64(size)*0.19, cx, cy - float64(size)*0.04},
+		{cx, cy - float64(size)*0.04, cx + float64(size)*0.13, cy + float64(size)*0.19},
+		{cx + float64(size)*0.13, cy + float64(size)*0.19, cx + float64(size)*0.24, cy - float64(size)*0.18},
+	}
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			fx, fy := float64(x)+0.5, float64(y)+0.5
+			minD := 1e9
+			for _, s := range segs {
+				if d := distToSegment(fx, fy, s[0], s[1], s[2], s[3]); d < minD {
+					minD = d
+				}
+			}
+			if minD <= stroke {
+				alpha := uint8(255)
+				if minD > stroke-1.0 {
+					alpha = uint8(math.Max(0, (stroke-minD)*255))
+				}
+				if alpha > 20 {
+					bg := img.NRGBAAt(x, y)
+					a := float64(alpha) / 255.0
+					img.SetNRGBA(x, y, color.NRGBA{
+						R: uint8(float64(bg.R)*(1-a) + 255*a),
+						G: uint8(float64(bg.G)*(1-a) + 255*a),
+						B: uint8(float64(bg.B)*(1-a) + 255*a),
+						A: 255,
+					})
+				}
+			}
+		}
+	}
+
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
+}
+
+func insideRoundedRect(x, y, w, h, r float64) bool {
+	if x < r && y < r {
+		return math.Hypot(x-r, y-r) <= r
+	}
+	if x > w-r && y < r {
+		return math.Hypot(x-(w-r), y-r) <= r
+	}
+	if x < r && y > h-r {
+		return math.Hypot(x-r, y-(h-r)) <= r
+	}
+	if x > w-r && y > h-r {
+		return math.Hypot(x-(w-r), y-(h-r)) <= r
+	}
+	return true
+}
+
+func distToSegment(px, py, x1, y1, x2, y2 float64) float64 {
+	dx, dy := x2-x1, y2-y1
+	l2 := dx*dx + dy*dy
+	if l2 == 0 {
+		return math.Hypot(px-x1, py-y1)
+	}
+	t := math.Max(0, math.Min(1, ((px-x1)*dx+(py-y1)*dy)/l2))
+	return math.Hypot(px-(x1+t*dx), py-(y1+t*dy))
+}
+
+func claimInstance(args []string) (primary, relaunched bool) {
+	if os.Getenv("MYGO_GENERATE") != "" {
+		return true, false
+	}
+	relaunched, err := sysutil.WaitForRelaunch(args)
+	if err != nil {
+		// Fall back to the normal single-instance check, never bypass it.
+		log.Printf("admin restart: %v", err)
+	}
+	return mygo.App.RequestSingleInstanceLock(), relaunched
+}
+
+func main() {
+	mygo.App.SetName("WinKit")
+	mygo.Bind(AppService{})
+	mygo.Bind(PaletteService{})
+	mygo.Bind(KeymapService{})
+	mygo.Bind(UninstallerService{})
+	mygo.Bind(OptimizationService{})
+
+	primary, relaunched := claimInstance(os.Args[1:])
+	if !primary {
+		return
+	}
+
+	mygo.App.OnWindowAllClosed(func() {}) // Stay alive in Windows system tray
+	mygo.App.OnSecondInstance(func([]string, string) {
+		app.openMainWindow("", "")
+	})
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		app.quitting = true
+	})
+	mygo.App.OnQuitCanceled(func() {
+		app.quitting = false
+		app.restarting.Store(false)
+	})
+	mygo.App.WhenReady(func() { app.ready(relaunched) })
+
+	if err := mygo.App.Run(); err != nil {
+		log.Fatal(err)
+	}
+}

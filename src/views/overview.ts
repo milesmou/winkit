@@ -1,0 +1,161 @@
+import { AppService, KeymapService, events, type OverviewState, type Status } from "../mygo";
+import { icons } from "../components/icons";
+import { showToast } from "../components/toast";
+import { escHtml, keycaps, pageHeading, selectField, toggle } from "../components/ui";
+
+const themes = [
+  ["system", icons.monitor, "跟随系统"],
+  ["light", icons.sun, "浅色"],
+  ["dark", icons.moon, "深色"],
+] as const;
+
+function setting(icon: string, name: string, description: string, control: string) {
+  return `<div class="setting-row">
+    ${icon}
+    <div class="setting-label"><strong>${name}</strong><p>${description}</p></div>
+    ${control}
+  </div>`;
+}
+
+export async function renderOverview(
+  container: HTMLElement,
+  signal: AbortSignal,
+  navigate: (tab: string) => void,
+  syncChrome: (state: OverviewState) => void,
+) {
+  container.innerHTML = `<div class="empty-state">正在加载状态…</div>`;
+  let state: OverviewState;
+  try {
+    state = await AppService.getOverview();
+  } catch (err) {
+    container.innerHTML = `<div class="empty-state">无法读取设置 · ${escHtml(String(err))}</div>`;
+    return;
+  }
+  if (signal.aborted) return;
+
+  const permission = state.isAdmin
+    ? `<span class="permission">${icons.shield}管理员权限</span>`
+    : `<button id="btn-relaunch-admin" class="btn" title="当前为标准权限。管理高权限窗口的键盘映射或清理系统目录可能需要管理员权限。">${icons.shield}以管理员身份重启</button>`;
+  const shortcuts = new Set(["Alt+Space", "Alt+Shift+Space", "Ctrl+Alt+Space", "Alt+Q", "Ctrl+Shift+P", state.paletteShortcut]);
+  const shortcutSelect = selectField("sel-hotkey-preset", "命令面板快捷键",
+    [...shortcuts].map(key => `<option>${escHtml(key)}</option>`).join(""));
+  const appearance = `<div class="segmented" id="theme-seg" role="group" aria-label="外观主题">
+    ${themes.map(([id, icon, title]) => `<button class="seg-btn" data-theme="${id}">${icon}${title}</button>`).join("")}
+  </div>`;
+
+  container.innerHTML = `
+    <div class="page-scroll overview">
+      ${pageHeading("概览", permission)}
+      <section class="hero" aria-label="命令面板">
+        <h2>命令面板</h2>
+        <p>已索引 <span id="app-total"></span> 个应用 · 支持系统命令和计算</p>
+        <div class="launch-row">
+          <button id="btn-launch-palette" class="btn btn-primary">${icons.search}打开面板</button>
+          <span id="active-shortcut" class="key-group"></span>
+        </div>
+      </section>
+      <div class="tool-links">
+        <button id="card-keymap" class="tool-link">
+          <span class="tool-icon">${icons.keyboard}</span>
+          <span><strong>键盘管理器</strong><span id="mapping-info"></span></span>
+          ${icons.chevron}
+        </button>
+        <button id="card-uninstaller" class="tool-link">
+          <span class="tool-icon">${icons.package}</span>
+          <span><strong>深度卸载器</strong><span>卸载应用，清理文件和注册表残留</span></span>
+          ${icons.chevron}
+        </button>
+      </div>
+      <h2 class="section-title">常用设置</h2>
+      <div class="setting-list">
+        ${setting(icons.command, "命令面板快捷键", "在任意窗口呼出命令面板", shortcutSelect)}
+        <div class="infobar infobar-warning" id="hotkey-warning" role="status" hidden></div>
+        ${setting(icons.keyboard, "全局键盘映射", "应用已启用的单键和组合键规则", toggle("chk-keymap", "全局键盘映射", false))}
+        ${setting(icons.palette, "外观主题", "选择 WinKit 的显示模式", appearance)}
+        ${setting(icons.power, "开机自启动", "登录 Windows 后自动运行并驻留托盘", toggle("chk-login", "开机自启动", false))}
+      </div>
+    </div>`;
+
+  const find = <T extends HTMLElement = HTMLElement>(selector: string) => container.querySelector<T>(selector)!;
+  const shortcut = find<HTMLSelectElement>("#sel-hotkey-preset");
+  const login = find<HTMLInputElement>("#chk-login");
+  const keymap = find<HTMLInputElement>("#chk-keymap");
+  const themeButtons = container.querySelectorAll<HTMLButtonElement>("[data-theme]");
+
+  function syncKeymap(status: Status) {
+    state.keymapStatus = status;
+    keymap.checked = status.enabled;
+    const count = status.activeKeyRules + status.activeShortcutRules;
+    const info = status.lastError ? "映射异常，请检查规则" : status.hookActive
+      ? `${count} 条规则生效`
+      : status.enabled ? "已开启 · 等待启用规则" : "已暂停 · 管理单键和组合键映射";
+    find("#mapping-info").textContent = info;
+  }
+
+  function syncSettings() {
+    syncChrome(state);
+    syncKeymap(state.keymapStatus);
+    login.checked = state.openAtLogin;
+    shortcut.value = state.paletteShortcut;
+    const warning = find("#hotkey-warning");
+    warning.hidden = !state.shortcutError;
+    warning.textContent = state.shortcutError ?? "";
+    find("#app-total").textContent = String(state.indexedApps);
+    find("#active-shortcut").innerHTML = state.activeShortcut ? keycaps(state.activeShortcut) : "快捷键未注册";
+    themeButtons.forEach(btn => {
+      const selected = btn.dataset.theme === state.theme;
+      btn.classList.toggle("active", selected);
+      btn.setAttribute("aria-pressed", String(selected));
+    });
+  }
+
+  const off = events.keymapChanged.on(syncKeymap);
+  signal.addEventListener("abort", off, { once: true });
+  syncSettings();
+
+  // Keep controls mounted so a settings change preserves scroll and keyboard focus.
+  async function save(update: () => Promise<OverviewState>) {
+    const settings = find(".setting-list");
+    const focused = document.activeElement;
+    settings.inert = true;
+    try {
+      state = await update();
+    } catch (err) {
+      showToast(String(err), "error");
+      state = await AppService.getOverview().catch(() => state);
+    } finally {
+      settings.inert = false;
+      if (!signal.aborted) {
+        syncSettings();
+        if (document.activeElement === document.body && focused instanceof HTMLElement) focused.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  shortcut.onchange = () => save(() => AppService.updatePaletteShortcut(shortcut.value));
+  login.onchange = () => save(() => AppService.setOpenAtLogin(login.checked));
+  keymap.onchange = () => save(async () => {
+    const { status } = await KeymapService.setEnabled(keymap.checked);
+    return { ...state, keymapStatus: status };
+  });
+  themeButtons.forEach(btn => {
+    btn.onclick = () => save(() => AppService.setTheme(btn.dataset.theme!));
+  });
+  find("#card-keymap").onclick = () => navigate("keymap");
+  find("#card-uninstaller").onclick = () => navigate("uninstaller");
+  find("#btn-launch-palette").onclick = () => void AppService.openPalette().catch(err => showToast(String(err), "error"));
+  const restart = container.querySelector<HTMLButtonElement>("#btn-relaunch-admin");
+  restart?.addEventListener("click", async () => {
+    const label = restart.innerHTML;
+    restart.disabled = true;
+    restart.textContent = "正在请求管理员权限…";
+    try {
+      await AppService.relaunchAsAdmin();
+      restart.textContent = "正在重启…";
+    } catch (err) {
+      restart.disabled = false;
+      restart.innerHTML = label;
+      showToast(String(err), "error");
+    }
+  });
+}
