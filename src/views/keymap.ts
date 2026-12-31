@@ -11,7 +11,7 @@ import {
 import { icons } from "../components/icons";
 import { showToast } from "../components/toast";
 
-function eventCodeToKeyName(e: KeyboardEvent): string | null {
+export function eventCodeToKeyName(e: KeyboardEvent): string | null {
   const code = e.code;
   const map: Record<string, string> = {
     CapsLock: "CapsLock",
@@ -86,6 +86,7 @@ type Rule = KeyRemap | ShortcutRemap;
 type RuleTab = "keys" | "shortcuts";
 
 const actionIcons: Record<string, string> = {
+  ScreenCapture: icons.capture,
   VolumeUp: icons.volumeUp, VolumeDown: icons.volumeDown, VolumeMute: icons.volumeMute,
   MediaPlayPause: icons.playPause, MediaPrev: icons.previous, MediaNext: icons.next, MediaStop: icons.stop,
 };
@@ -97,7 +98,7 @@ function actionLabel(action: KeyOption) {
 function keyOptions(keys: KeyOption[]) {
   const actions = keys.filter(key => key.systemAction);
   return {
-    source: groupOptions(keys),
+    source: groupOptions(keys.filter(key => key.name !== "ScreenCapture")),
     target: groupOptions(keys.filter(key => !key.systemAction)),
     actions,
     actionFor: (value: string) => actions.find(key => key.name.toLowerCase() === value.trim().toLowerCase()),
@@ -319,7 +320,7 @@ export async function renderKeymap(container: HTMLElement, signal: AbortSignal) 
   container.innerHTML = `
     <div class="page-scroll keymap-page">
       ${pageHeading("键盘管理器", `<span id="km-status"></span>${toggle("km-master-toggle", "启用键盘映射", state.status.enabled)}`,
-        "将单键或组合键映射到其他按键、音量调节或播放控制。")}
+        "将单键或组合键映射到其他按键、截图录屏、音量调节或播放控制。")}
       <div class="infobar infobar-warning" id="km-error" role="alert" hidden></div>
       <div class="toolbar">
         <div class="segmented" role="group" aria-label="映射类型">

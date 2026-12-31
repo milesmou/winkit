@@ -33,6 +33,7 @@ type Status struct {
 
 // Engine manages compiled key/shortcut remap rules and the Windows hook lifecycle.
 type Engine struct {
+	OnCapture     func() // Set before starting the hook.
 	mu            sync.RWMutex
 	enabled       bool
 	keyRules      []compiledKeyRule
@@ -55,6 +56,21 @@ func NewEngine() *Engine {
 	}
 }
 
+// The virtual action is target-only. A zero VK is never sent to Windows.
+func keyTarget(name string) (uint32, bool) {
+	if strings.EqualFold(strings.TrimSpace(name), captureAction) {
+		return 0, true
+	}
+	return LookupVK(name)
+}
+
+func comboTarget(name string) (ModMask, uint32, error) {
+	if strings.EqualFold(strings.TrimSpace(name), captureAction) {
+		return 0, 0, nil
+	}
+	return ParseCombo(name)
+}
+
 // Apply compiles and activates rules from settings, starting or stopping the hook as needed.
 func (e *Engine) Apply(enabled bool, keyRemaps []config.KeyRemap, shortcutRemaps []config.ShortcutRemap) error {
 	var ck []compiledKeyRule
@@ -63,7 +79,7 @@ func (e *Engine) Apply(enabled bool, keyRemaps []config.KeyRemap, shortcutRemaps
 			continue
 		}
 		fromVK, ok1 := LookupVK(r.FromKey)
-		toVK, ok2 := LookupVK(r.ToKey)
+		toVK, ok2 := keyTarget(r.ToKey)
 		if !ok1 || !ok2 || fromVK == toVK {
 			continue
 		}
@@ -80,7 +96,7 @@ func (e *Engine) Apply(enabled bool, keyRemaps []config.KeyRemap, shortcutRemaps
 			continue
 		}
 		fm, fv, err1 := ParseCombo(r.FromCombo)
-		tm, tv, err2 := ParseCombo(r.ToCombo)
+		tm, tv, err2 := comboTarget(r.ToCombo)
 		if err1 != nil || err2 != nil {
 			continue
 		}
@@ -122,7 +138,7 @@ func ValidateKeyRemap(r config.KeyRemap) error {
 	if !ok {
 		return fmt.Errorf("无效源按键: %s", r.FromKey)
 	}
-	t, ok := LookupVK(r.ToKey)
+	t, ok := keyTarget(r.ToKey)
 	if !ok {
 		return fmt.Errorf("无效目标按键: %s", r.ToKey)
 	}
@@ -138,7 +154,7 @@ func ValidateShortcutRemap(r config.ShortcutRemap) error {
 	if err != nil {
 		return fmt.Errorf("源组合键无效: %w", err)
 	}
-	tm, tv, err := ParseCombo(r.ToCombo)
+	tm, tv, err := comboTarget(r.ToCombo)
 	if err != nil {
 		return fmt.Errorf("目标组合键无效: %w", err)
 	}

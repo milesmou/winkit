@@ -643,11 +643,10 @@ dialog::backdrop {
 .target-header svg, .action-choice svg, .action-badge svg { width: 16px; height: 16px; }
 .system-actions {
   display: grid;
-  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
 }
-.action-choice { position: relative; grid-column: span 3; cursor: pointer; }
-.action-choice:nth-child(-n+3) { grid-column: span 4; }
+.action-choice { position: relative; cursor: pointer; }
 .action-choice input { position: absolute; opacity: 0; inset: 0; cursor: pointer; }
 .action-choice span, .action-badge {
   display: flex;

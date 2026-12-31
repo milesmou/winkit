@@ -3,7 +3,6 @@ package optimization
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -50,24 +49,20 @@ var (
 		{"extensions", advanced, "HideFileExt", inverse, 0, 0},
 		{"fullPath", explorerKey + `\CabinetState`, "FullPath", normal, 0, 0},
 		{"hidden", advanced, "Hidden", []any{uint32(2), uint32(1)}, 0, 0},
-		{"protect", advanced, "ShowSuperHidden", inverse, 1, 0},
-		{"iconsOnly", advanced, "IconsOnly", normal, 0, 0},
-		{"emptyDrives", advanced, "HideDrivesWithNoMedia", inverse, 0, 0},
 		{"recent", explorerKey, "ShowRecent", normal, 1, 0},
 		{"frequent", explorerKey, "ShowFrequent", normal, 1, 0},
-		{"cloud", explorerKey, "ShowCloudFilesInQuickAccess", normal, 1, 22000},
 		{"launch", advanced, "LaunchTo", []any{uint32(1), uint32(2), uint32(3)}, 1, 0},
-		{"arrow", shellIcons, "29", []any{nil, overlayFile}, 0, 0},
 		{"suffix", explorerKey + `\NamingTemplates`, "ShortcutNameTemplate", []any{nil, "%s.lnk"}, 0, 0},
-		{"shield", shellIcons, "77", []any{nil, overlayFile}, 0, 0},
 		{"menu", contextMenu, "", []any{nil, ""}, 0, 22000},
-		{"oneDrive", `SOFTWARE\Policies\Microsoft\Windows\OneDrive`, "DisableFileSyncNGSC", normal, 0, 0},
 		{"search", searchPath, "SearchboxTaskbarMode", []any{uint32(0), uint32(1), uint32(2), uint32(3)}, 1, 0},
 		{"autoHide", "", "", normal, 0, 0},
 		{"taskView", advanced, "ShowTaskViewButton", normal, 1, 0},
 		{"align", advanced, "TaskbarAl", normal, 1, 22000},
 		{"seconds", advanced, "ShowSecondsInSystemClock", normal, 0, 22621},
 		{"combine", advanced, "TaskbarGlomLevel", []any{uint32(0), uint32(1), uint32(2)}, 0, 0},
+		// Only offer to undo icon overrides left by older versions of WinKit.
+		{"arrow", shellIcons, "29", []any{nil, overlayFile}, 0, 0},
+		{"shield", shellIcons, "77", []any{nil, overlayFile}, 0, 0},
 	}
 )
 
@@ -164,7 +159,11 @@ func (d optionSpec) read(s desktop, build uint32) ExplorerOption {
 func getExplorer(s desktop, build uint32, admin bool) ExplorerState {
 	state := ExplorerState{IsAdmin: admin}
 	for _, d := range explorerOptions {
-		state.Options = append(state.Options, d.read(s, build))
+		opt := d.read(s, build)
+		if d.path == shellIcons && opt.Value != 1 {
+			continue
+		}
+		state.Options = append(state.Options, opt)
 	}
 	return state
 }
@@ -190,6 +189,9 @@ func changeExplorer(s desktop, build uint32, admin bool, id string, index int) e
 		if before.TaskbarSettings {
 			return errSearchSettings
 		}
+		if d.path == shellIcons && (index != 0 || before.Value != 1) {
+			return errors.New("没有可恢复的 WinKit 图标设置")
+		}
 		if before.Admin && !admin {
 			return errors.New("该选项需要管理员权限")
 		}
@@ -199,19 +201,7 @@ func changeExplorer(s desktop, build uint32, admin bool, id string, index int) e
 		if id == "autoHide" {
 			return s.setAutoHide(index == 1)
 		}
-		target := d.values[index]
-		if d.path == shellIcons && index == 1 {
-			exe, err := os.Executable()
-			if err != nil {
-				return err
-			}
-			icon := filepath.Join(filepath.Dir(exe), overlayFile)
-			if _, err := os.Stat(icon); err != nil {
-				return errors.New("缺少透明图标文件，请使用完整安装包")
-			}
-			target = icon + ",0"
-		}
-		if err := apply(s, edit{d.path, d.name, target}); err != nil {
+		if err := apply(s, edit{d.path, d.name, d.values[index]}); err != nil {
 			if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 				if id == "search" {
 					return errSearchSettings

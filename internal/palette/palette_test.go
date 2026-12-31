@@ -151,3 +151,17 @@ func BenchmarkSearch(b *testing.B) {
 		})
 	}
 }
+
+func TestCaptureCommand(t *testing.T) {
+	hidden, started := false, false
+	e := NewEngine(Callbacks{HidePanel: func() { hidden = true }, Capture: func() { started = hidden }})
+	for _, q := range []string{"截图", "长截图", ">jietu", "录屏", "翻译", "gif", "mp4"} {
+		found := e.Search(q)
+		if len(found) == 0 || found[0].Payload != "action:capture" {
+			t.Fatalf("%s: %v", q, found)
+		}
+	}
+	if _, err := e.Execute(e.Search("截图")[0]); err != nil || !started {
+		t.Fatal("capture did not run after hide")
+	}
+}

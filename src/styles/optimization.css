@@ -86,7 +86,7 @@
   font-size: 13px;
   justify-content: space-between;
   gap: 6px;
-  min-height: 40px;
+  min-height: 44px;
   padding-block: 5px;
 }
 .ex-row + .ex-row { border-top: 1px solid var(--border); }
@@ -96,21 +96,25 @@
 .ex-row label:first-child span { display: inline-flex; color: var(--text-tertiary); }
 .ex-row small { color: var(--text-secondary); font-size: 11.5px; text-align: right; }
 .ex-row:has(small) label { color: var(--text-tertiary); }
-.ex-links { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.ex-links .btn {
-  gap: 10px;
-  justify-content: flex-start;
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  height: 37px;
-  font-size: 12.5px;
-  padding-inline: 13px;
+.ex-actions .btn {
+  width: 100%;
+  min-height: 44px;
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  font-size: 13px;
+  font-weight: 400;
+  padding: 0;
 }
-.ex-links .btn svg { color: var(--accent); width: 16px; height: 16px; }
-.ex-links [data-ex-action="empty"] svg { color: var(--danger); }
-@container (max-width: 705px) {
+.ex-actions .btn + .btn { border-top: 1px solid var(--border); }
+.ex-actions .btn svg { color: var(--text-secondary); width: 16px; height: 16px; }
+.ex-actions .btn:hover:not(:disabled) { color: var(--accent); background: transparent; }
+.ex-actions .btn:hover svg { color: inherit; }
+@container (max-width: 630px) {
   .ex-grid { grid-template-columns: 1fr; }
-  .ex-row { min-height: 38px; }
+  .ex-row, .ex-actions .btn { min-height: 38px; }
 }
 @media (max-height: 620px) {
   .optimization-page .section-title { margin: 9px 0 5px; font-size: 15px; }

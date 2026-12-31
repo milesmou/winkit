@@ -202,7 +202,7 @@ func TestExplorer(t *testing.T) {
 			}
 		}
 	}
-	if s.values[advanced+"/HideFileExt"] != uint32(0) || s.values[advanced+"/ShowSuperHidden"] != uint32(0) || s.values[advanced+"/Hidden"] != uint32(1) {
+	if s.values[advanced+"/HideFileExt"] != uint32(0) || s.values[advanced+"/Hidden"] != uint32(1) {
 		t.Fatal("inverted explorer option")
 	}
 	s.values[contextMenu+"/"] = "custom"
@@ -258,7 +258,7 @@ func TestTaskbarSearch(t *testing.T) {
 
 func TestRemovedExplorerOptions(t *testing.T) {
 	s := &testStore{values: map[string]any{}}
-	for _, id := range []string{"chat", "copilot", "widgetIcon", "ribbon"} {
+	for _, id := range []string{"chat", "copilot", "widgetIcon", "ribbon", "protect", "iconsOnly", "emptyDrives", "cloud", "oneDrive", "shield", "arrow"} {
 		for _, option := range getExplorer(s, 22000, true).Options {
 			if option.ID == id {
 				t.Fatal("removed option is still visible", id)
@@ -270,5 +270,42 @@ func TestRemovedExplorerOptions(t *testing.T) {
 	}
 	if s.item("widgets").Mode != "on" {
 		t.Fatal("system widget option was removed")
+	}
+}
+
+func TestLegacyExplorerIconsAreRestoreOnly(t *testing.T) {
+	const custom = "custom.ico,0"
+	s := &testStore{values: map[string]any{shellIcons + "/29": `C:\WinKit\winkit-transparent.ico,0`, shellIcons + "/77": custom}}
+	for _, id := range []string{"arrow", "shield"} {
+		if changeExplorer(s, 26300, true, id, 1) == nil || changeExplorer(s, 26300, false, id, 0) == nil {
+			t.Fatal("unexpected overlay write", id)
+		}
+	}
+	if changeExplorer(s, 26300, true, "shield", 0) == nil || s.writes != 0 {
+		t.Fatal("custom icon should not be changed")
+	}
+	state := getExplorer(s, 26300, true)
+	found := false
+	for _, opt := range state.Options {
+		if opt.ID == "arrow" {
+			found = opt.Value == 1 && opt.Admin
+		}
+		if opt.ID == "shield" {
+			t.Fatal("custom icon should not offer restore")
+		}
+	}
+	if !found {
+		t.Fatal("missing restore action")
+	}
+	if err := changeExplorer(s, 26300, true, "arrow", 0); err != nil {
+		t.Fatal(err)
+	}
+	if s.values[shellIcons+"/29"] != nil || s.values[shellIcons+"/77"] != custom || s.writes != 1 {
+		t.Fatal(s.values)
+	}
+	for _, opt := range getExplorer(s, 26300, true).Options {
+		if opt.ID == "arrow" {
+			t.Fatal("stale restore action")
+		}
 	}
 }

@@ -55,7 +55,7 @@ func TestParseComboAndMatchPriority(t *testing.T) {
 
 func TestSystemActions(t *testing.T) {
 	for _, key := range AllKeyOptions() {
-		if key.SystemAction != isMediaKey(key.VK) {
+		if key.SystemAction != (isMediaKey(key.VK) || key.Name == captureAction) {
 			t.Fatalf("incorrect system action metadata for %s", key.Name)
 		}
 	}
@@ -120,5 +120,34 @@ func TestSystemActions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCaptureRemap(t *testing.T) {
+	eng := NewEngine()
+	n := 0
+	eng.OnCapture = func() { n++ }
+	key := config.KeyRemap{FromKey: "F8", ToKey: captureAction, Enabled: true}
+	combo := config.ShortcutRemap{FromCombo: "Ctrl+P", ToCombo: captureAction, Enabled: true}
+	if ValidateKeyRemap(key) != nil || ValidateShortcutRemap(combo) != nil {
+		t.Fatal("capture target rejected")
+	}
+	if _, ok := LookupVK(captureAction); ok {
+		t.Fatal("action is not a physical source key")
+	}
+	if err := eng.Apply(false, []config.KeyRemap{key}, []config.ShortcutRemap{combo}); err != nil {
+		t.Fatal(err)
+	}
+	eng.enabled = true
+	for _, name := range []string{"F8", "P"} {
+		vk, _ := LookupVK(name)
+		for _, down := range []bool{true, true, false} {
+			if !eng.remapKey(vk, down, func() ModMask { return ModCtrl }, func() string { return "" }) {
+				t.Fatal("key leaked")
+			}
+		}
+	}
+	if n != 2 {
+		t.Fatal(n)
 	}
 }

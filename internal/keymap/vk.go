@@ -166,11 +166,13 @@ func init() {
 	register("/", "/ (?)", "符号键", VKOEM2, "slash")
 }
 
+const captureAction = "ScreenCapture"
+
 // AllKeyOptions returns the list of supported keys for UI pickers.
 func AllKeyOptions() []KeyOption {
 	cp := make([]KeyOption, len(allOptions))
 	copy(cp, allOptions)
-	return cp
+	return append(cp, KeyOption{Name: captureAction, Label: "截图与录屏", Group: "WinKit", SystemAction: true})
 }
 
 // LookupVK resolves a key name to its Windows Virtual-Key code.

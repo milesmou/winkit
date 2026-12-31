@@ -8,6 +8,7 @@ import (
 )
 
 const DefaultPaletteShortcut = "Alt+Space"
+const DefaultCaptureShortcut = "Ctrl+Alt+A"
 
 // KeyRemap maps a single virtual key to another key (optionally scoped to an app).
 type KeyRemap struct {
@@ -31,6 +32,7 @@ type ShortcutRemap struct {
 
 // Settings holds all persisted WinKit preferences.
 type Settings struct {
+	CaptureShortcut string          `json:"captureShortcut"`
 	PaletteShortcut string          `json:"paletteShortcut"`
 	Theme           string          `json:"theme"` // "system" | "light" | "dark"
 	KeymapEnabled   bool            `json:"keymapEnabled"`
@@ -44,6 +46,7 @@ type Settings struct {
 func DefaultSettings() Settings {
 	return Settings{
 		PaletteShortcut: DefaultPaletteShortcut,
+		CaptureShortcut: DefaultCaptureShortcut,
 		Theme:           "system",
 		KeymapEnabled:   false,
 		KeyRemaps:       []KeyRemap{},
@@ -100,6 +103,9 @@ func (s *Store) Load() error {
 	if cfg.PaletteShortcut == "" {
 		cfg.PaletteShortcut = DefaultPaletteShortcut
 	}
+	if cfg.CaptureShortcut == "" {
+		cfg.CaptureShortcut = DefaultCaptureShortcut
+	}
 	if cfg.Theme == "" {
 		cfg.Theme = "system"
 	}
@@ -112,10 +118,13 @@ func (s *Store) Get() Settings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	cp := s.data
-	cp.KeyRemaps = append([]KeyRemap{}, s.data.KeyRemaps...)
-	cp.ShortcutRemaps = append([]ShortcutRemap{}, s.data.ShortcutRemaps...)
-	return cp
+	return s.data.clone()
+}
+
+func (settings Settings) clone() Settings {
+	settings.KeyRemaps = append([]KeyRemap{}, settings.KeyRemaps...)
+	settings.ShortcutRemaps = append([]ShortcutRemap{}, settings.ShortcutRemaps...)
+	return settings
 }
 
 // Update mutates settings atomically and writes them to disk.
@@ -123,27 +132,26 @@ func (s *Store) Update(fn func(*Settings)) (Settings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	fn(&s.data)
-	if s.data.KeyRemaps == nil {
-		s.data.KeyRemaps = []KeyRemap{}
+	next := s.data.clone()
+	fn(&next)
+	if next.KeyRemaps == nil {
+		next.KeyRemaps = []KeyRemap{}
 	}
-	if s.data.ShortcutRemaps == nil {
-		s.data.ShortcutRemaps = []ShortcutRemap{}
+	if next.ShortcutRemaps == nil {
+		next.ShortcutRemaps = []ShortcutRemap{}
 	}
-	if err := s.saveLocked(); err != nil {
-		return s.data, err
+	if err := s.saveLocked(next); err != nil {
+		return s.data.clone(), err
 	}
-	cp := s.data
-	cp.KeyRemaps = append([]KeyRemap{}, s.data.KeyRemaps...)
-	cp.ShortcutRemaps = append([]ShortcutRemap{}, s.data.ShortcutRemaps...)
-	return cp, nil
+	s.data = next
+	return next.clone(), nil
 }
 
-func (s *Store) saveLocked() error {
+func (s *Store) saveLocked(next Settings) error {
 	if err := os.MkdirAll(filepath.Dir(s.filePath), 0o755); err != nil {
 		return err
 	}
-	raw, err := json.MarshalIndent(s.data, "", "  ")
+	raw, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
 		return err
 	}

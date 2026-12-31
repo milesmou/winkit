@@ -37,20 +37,22 @@ type NavPayload struct {
 
 // OverviewState summarizes the overall WinKit runtime & configuration state.
 type OverviewState struct {
-	Version         string        `json:"version"`
-	GoVersion       string        `json:"goVersion"`
-	IsAdmin         bool          `json:"isAdmin"`
-	OpenAtLogin     bool          `json:"openAtLogin"`
-	PaletteShortcut string        `json:"paletteShortcut"`
-	ActiveShortcut  string        `json:"activeShortcut"`
-	ShortcutActive  bool          `json:"shortcutActive"`
-	ShortcutError   string        `json:"shortcutError,omitempty"`
-	Theme           string        `json:"theme"`
-	IndexedApps     int           `json:"indexedApps"`
-	KeymapStatus    keymap.Status `json:"keymapStatus"`
-	DataDir         string        `json:"dataDir"`
-	ShowSystemApps  bool          `json:"showSystemApps"`
-	TrashLeftovers  bool          `json:"trashLeftovers"`
+	Version               string        `json:"version"`
+	GoVersion             string        `json:"goVersion"`
+	IsAdmin               bool          `json:"isAdmin"`
+	OpenAtLogin           bool          `json:"openAtLogin"`
+	CaptureShortcut       string        `json:"captureShortcut"`
+	CaptureShortcutActive bool          `json:"captureShortcutActive"`
+	PaletteShortcut       string        `json:"paletteShortcut"`
+	ActiveShortcut        string        `json:"activeShortcut"`
+	ShortcutActive        bool          `json:"shortcutActive"`
+	ShortcutError         string        `json:"shortcutError,omitempty"`
+	Theme                 string        `json:"theme"`
+	IndexedApps           int           `json:"indexedApps"`
+	KeymapStatus          keymap.Status `json:"keymapStatus"`
+	DataDir               string        `json:"dataDir"`
+	ShowSystemApps        bool          `json:"showSystemApps"`
+	TrashLeftovers        bool          `json:"trashLeftovers"`
 }
 
 // KeymapState bundles engine status and all configured remap rules.
@@ -68,18 +70,20 @@ var (
 )
 
 type winKitApp struct {
-	mu             sync.RWMutex
-	store          *config.Store
-	paletteEngine  *palette.Engine
-	keymapEngine   *keymap.Engine
-	mainWin        *mygo.Window
-	panelWin       *mygo.Window
-	tray           *mygo.Tray
-	trayMenu       *mygo.Menu
-	activeShortcut string
-	quitting       bool
-	restarting     atomic.Bool
-	iconCache      sync.Map // path -> data URI
+	mu                sync.RWMutex
+	store             *config.Store
+	paletteEngine     *palette.Engine
+	keymapEngine      *keymap.Engine
+	mainWin           *mygo.Window
+	panelWin          *mygo.Window
+	tray              *mygo.Tray
+	trayMenu          *mygo.Menu
+	activeShortcut    string
+	activeCapture     string
+	captureShortcutMu sync.Mutex
+	quitting          bool
+	restarting        atomic.Bool
+	iconCache         sync.Map // path -> data URI
 }
 
 var app = &winKitApp{
@@ -96,6 +100,7 @@ func (AppService) GetOverview() OverviewState {
 	cfg := app.store.Get()
 	app.mu.RLock()
 	activeSC := app.activeShortcut
+	captureActive := app.activeCapture == cfg.CaptureShortcut && app.activeCapture != ""
 	app.mu.RUnlock()
 	var scErr string
 	if activeSC == "" {
@@ -105,20 +110,22 @@ func (AppService) GetOverview() OverviewState {
 	}
 
 	return OverviewState{
-		Version:         "0.1.0",
-		GoVersion:       runtime.Version(),
-		IsAdmin:         sysutil.IsElevated(),
-		OpenAtLogin:     mygo.App.OpenAtLogin(),
-		PaletteShortcut: cfg.PaletteShortcut,
-		ActiveShortcut:  activeSC,
-		ShortcutActive:  activeSC != "",
-		ShortcutError:   scErr,
-		Theme:           cfg.Theme,
-		IndexedApps:     app.paletteEngine.AppCount(),
-		KeymapStatus:    app.keymapEngine.Status(),
-		DataDir:         app.store.Dir(),
-		ShowSystemApps:  cfg.ShowSystemApps,
-		TrashLeftovers:  cfg.TrashLeftovers,
+		Version:               "0.1.0",
+		GoVersion:             runtime.Version(),
+		IsAdmin:               sysutil.IsElevated(),
+		OpenAtLogin:           mygo.App.OpenAtLogin(),
+		PaletteShortcut:       cfg.PaletteShortcut,
+		CaptureShortcut:       cfg.CaptureShortcut,
+		CaptureShortcutActive: captureActive,
+		ActiveShortcut:        activeSC,
+		ShortcutActive:        activeSC != "",
+		ShortcutError:         scErr,
+		Theme:                 cfg.Theme,
+		IndexedApps:           app.paletteEngine.AppCount(),
+		KeymapStatus:          app.keymapEngine.Status(),
+		DataDir:               app.store.Dir(),
+		ShowSystemApps:        cfg.ShowSystemApps,
+		TrashLeftovers:        cfg.TrashLeftovers,
 	}
 }
 
@@ -136,6 +143,53 @@ func (AppService) UpdatePaletteShortcut(shortcut string) (OverviewState, error) 
 	})
 	app.syncTrayMenu()
 	return AppService{}.GetOverview(), err
+}
+
+// UpdateCaptureShortcut retries the requested shortcut without replacing it
+// with an unrelated combination when another application owns it.
+func (AppService) UpdateCaptureShortcut(shortcut string) (OverviewState, error) {
+	if err := app.bindCaptureShortcut(strings.TrimSpace(shortcut), mygo.GlobalShortcut); err != nil {
+		return AppService{}.GetOverview(), err
+	}
+	app.syncTrayMenu()
+	return AppService{}.GetOverview(), nil
+}
+
+type shortcutRegistry interface {
+	Register(string, func()) error
+	Unregister(string)
+}
+
+func (a *winKitApp) bindCaptureShortcut(sc string, keys shortcutRegistry) error {
+	mods, vk, err := keymap.ParseCombo(sc)
+	if err != nil || (mods == 0 && vk != keymap.VKPrintScreen && (vk < 0x70 || vk > 0x7b)) {
+		return fmt.Errorf("请使用组合键，或单独使用 F1 至 F12、PrintScreen")
+	}
+	a.captureShortcutMu.Lock()
+	defer a.captureShortcutMu.Unlock()
+	a.mu.RLock()
+	old := a.activeCapture
+	a.mu.RUnlock()
+	if old == sc {
+		return nil
+	}
+	if err := keys.Register(sc, func() { startCapture(false) }); err != nil {
+		return fmt.Errorf("%s 已被占用或系统不支持，请更换快捷键或释放后重试", sc)
+	}
+	// Keep the working global binding until the preference is safely on disk.
+	if a.store.Get().CaptureShortcut != sc {
+		if _, err := a.store.Update(func(s *config.Settings) { s.CaptureShortcut = sc }); err != nil {
+			keys.Unregister(sc)
+			return fmt.Errorf("保存截图快捷键失败: %w", err)
+		}
+	}
+	if old != "" {
+		keys.Unregister(old)
+	}
+	a.mu.Lock()
+	a.activeCapture = sc
+	a.mu.Unlock()
+	return nil
 }
 
 // SetTheme switches between "system", "light", and "dark".
@@ -565,9 +619,11 @@ func (a *winKitApp) ready(relaunched bool) {
 		mygo.Theme.SetSource(mygo.ThemeSystem)
 	}
 
+	a.keymapEngine.OnCapture = func() { startCapture(false) }
 	// Initialize Command Palette engine
 	a.paletteEngine = palette.NewEngine(palette.Callbacks{
 		HidePanel:   a.hidePalette,
+		Capture:     func() { startCapture(false) },
 		OpenMainTab: a.openMainWindow,
 		IsKeymapEnabled: func() bool {
 			return a.keymapEngine.Status().Enabled
@@ -645,6 +701,9 @@ func (a *winKitApp) ready(relaunched bool) {
 	})
 
 	registerStartupShortcut(cfg.PaletteShortcut, a.registerPaletteShortcut)
+	if err := a.bindCaptureShortcut(cfg.CaptureShortcut, mygo.GlobalShortcut); err != nil {
+		log.Printf("截图快捷键注册失败: %v", err)
+	}
 	a.setupTray()
 	if relaunched {
 		a.openMainWindow("", "")
@@ -762,12 +821,18 @@ func (a *winKitApp) syncTrayMenu() {
 	cfg := a.store.Get()
 	a.mu.RLock()
 	activeShortcut := a.activeShortcut
+	activeCapture := a.activeCapture
 	a.mu.RUnlock()
 	items := []*mygo.MenuItem{
 		{
 			Label:       "打开命令面板",
 			Accelerator: activeShortcut,
 			Click:       func(*mygo.MenuItem, *mygo.Window) { a.showPalette() },
+		},
+		{
+			Label:       "截图与录屏",
+			Accelerator: activeCapture,
+			Click:       func(*mygo.MenuItem, *mygo.Window) { startCapture(false) },
 		},
 		{
 			Label: "打开 WinKit 主界面",
@@ -924,6 +989,7 @@ func claimInstance(args []string) (primary, relaunched bool) {
 func main() {
 	mygo.App.SetName("WinKit")
 	mygo.Bind(AppService{})
+	mygo.Bind(CaptureService{})
 	mygo.Bind(PaletteService{})
 	mygo.Bind(KeymapService{})
 	mygo.Bind(UninstallerService{})
@@ -947,6 +1013,7 @@ func main() {
 	})
 	mygo.App.WhenReady(func() { app.ready(relaunched) })
 
+	defer captureCleanup.Wait()
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}

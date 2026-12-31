@@ -26,6 +26,17 @@ export interface AppEntry {
 
 export type AppKind = string;
 
+export interface CaptureFrame {
+  png: string;
+  monitors: Region[];
+  windows: Region[];
+}
+
+export interface CaptureProgress {
+  height: number;
+  hint: string;
+}
+
 export interface CleanError {
   path: string;
   error: string;
@@ -108,6 +119,8 @@ export interface OverviewState {
   goVersion: string;
   isAdmin: boolean;
   openAtLogin: boolean;
+  captureShortcut: string;
+  captureShortcutActive: boolean;
   paletteShortcut: string;
   activeShortcut: string;
   shortcutActive: boolean;
@@ -118,6 +131,13 @@ export interface OverviewState {
   dataDir: string;
   showSystemApps: boolean;
   trashLeftovers: boolean;
+}
+
+export interface Region {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
 }
 
 export interface ResultItem {
@@ -190,8 +210,29 @@ export const AppService = {
   setUninstallerPrefs: bind<[boolean, boolean], OverviewState>("AppService.SetUninstallerPrefs", (showSystem: boolean, trashLeftovers: boolean) => [showSystem, trashLeftovers]),
   /** ShowMainWindow brings the main WinKit window to front on the requested tab. */
   showMainWindow: bind<[string, string], void>("AppService.ShowMainWindow", (tab: string, search: string) => [tab, search]),
+  /**
+   * UpdateCaptureShortcut retries the requested shortcut without replacing it
+   * with an unrelated combination when another application owns it.
+   */
+  updateCaptureShortcut: bind<[string], OverviewState>("AppService.UpdateCaptureShortcut", (shortcut: string) => [shortcut]),
   /** UpdatePaletteShortcut changes the global hotkey that summons the Command Palette. */
   updatePaletteShortcut: bind<[string], OverviewState>("AppService.UpdatePaletteShortcut", (shortcut: string) => [shortcut]),
+} as const;
+
+export const CaptureService = {
+  begin: bind<[Region, string], void>("CaptureService.Begin", (region: Region, format: string) => [region, format]),
+  close: bind<[], void>("CaptureService.Close", () => []),
+  copyText: bind<[string], void>("CaptureService.CopyText", (text: string) => [text]),
+  export: bind<[string, boolean], boolean>("CaptureService.Export", (encoded: string, save: boolean) => [encoded, save]),
+  finishScroll: bind<[], string>("CaptureService.FinishScroll", () => []),
+  frame: bind<[], CaptureFrame>("CaptureService.Frame", () => []),
+  recognize: bind<[string], string>("CaptureService.Recognize", (encoded: string) => [encoded]),
+  saveRecording: bind<[], boolean>("CaptureService.SaveRecording", () => []),
+  show: bind<[], void>("CaptureService.Show", () => []),
+  /** Start is used by the sidebar. Hide the main window only for that entry point. */
+  start: bind<[], void>("CaptureService.Start", () => []),
+  tick: bind<[], CaptureProgress>("CaptureService.Tick", () => []),
+  translate: bind<[string], string>("CaptureService.Translate", (text: string) => [text]),
 } as const;
 
 /** PaletteService powers the floating Command Palette panel. */

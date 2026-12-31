@@ -246,6 +246,9 @@ func (e *Engine) remapKey(vk uint32, isDown bool, modifiers func() ModMask, fore
 	if isDown && !isModifierVK(vk) {
 		mods := modifiers()
 		if rule, ok := e.matchShortcut(mods, vk, foreground); ok {
+			if rule.toVK == 0 {
+				return e.captureKey(vk, true)
+			}
 			if rule.toMods == 0 && isMediaKey(rule.toVK) {
 				e.sendMediaAction(vk, rule.toVK)
 				return true
@@ -258,6 +261,9 @@ func (e *Engine) remapKey(vk uint32, isDown bool, modifiers func() ModMask, fore
 
 	// 2. Check Single-Key Remaps on both KeyDown and KeyUp.
 	if rule, ok := e.matchKey(vk, foreground); ok {
+		if rule.toVK == 0 {
+			return e.captureKey(vk, isDown)
+		}
 		if isMediaKey(rule.toVK) {
 			if isDown {
 				e.sendMediaAction(vk, rule.toVK)
@@ -269,6 +275,17 @@ func (e *Engine) remapKey(vk uint32, isDown bool, modifiers func() ModMask, fore
 	}
 
 	return false
+}
+
+func (e *Engine) captureKey(vk uint32, down bool) bool {
+	if e.OnCapture == nil {
+		return false
+	}
+	if down && !e.swallowUp[vk] {
+		e.swallowUp[vk] = true
+		e.OnCapture()
+	}
+	return true
 }
 
 // Send a media key tap without releasing the user's held modifiers. This

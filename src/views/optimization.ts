@@ -1,5 +1,5 @@
 import { OptimizationService, type Setting, type State, type ExplorerState } from "../mygo";
-import { drawExplorer, explorerWarning, runExplorerAction } from "./explorer";
+import { drawExplorer, runExplorerAction } from "./explorer";
 import { icons } from "../components/icons";
 import { escHtml, pageHeading, toggle } from "../components/ui";
 import { showToast } from "../components/toast";
@@ -19,7 +19,8 @@ const groups = [
 
 const labels: Record<string, string> = { on: "已开启", off: "已关闭", evaluation: "评估中", unknown: "未知", unsupported: "不支持", unavailable: "不可用", missing: "未安装", restricted: "策略限制" };
 
-function confirmChange(id: string, name: string, enabled: boolean, signal: AbortSignal, message = "") {
+function confirmChange(id: string, name: string, enabled: boolean, signal: AbortSignal) {
+  let message = "";
   if (id === "updates" && !enabled) message = "将尝试暂停更新至 2042 年 1 月 1 日，期间可能错过安全补丁。该日期超出 Windows 常规暂停期限，系统可能提前恢复更新。";
   if (id === "ceip" && enabled) message = "参与后，支持该计划的微软产品可以向微软发送使用情况数据。";
   if (id === "uac" && !enabled) message = "关闭后，本机管理员账户下的应用可直接获得提升的权限，无需确认。这会降低安全性。标准用户的提示不变。";
@@ -147,8 +148,11 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
 
   function renderDesktop(state: ExplorerState) {
     explorerState = state;
-    admin.hidden = state.isAdmin;
-    description.textContent = state.isAdmin ? "更改自动保存，部分设置需重启资源管理器后生效。" : "带盾牌的选项需管理员权限，部分更改需重启资源管理器。";
+    const needsAdmin = !state.isAdmin && state.options.some(o => o.admin);
+    admin.hidden = !needsAdmin;
+    description.textContent = needsAdmin
+      ? "以管理员身份重启后，可恢复此前隐藏的图标标识。"
+      : "更改自动保存，部分设置需重启资源管理器后生效。";
     drawExplorer(content, state);
   }
 
@@ -164,15 +168,14 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
     if (busy || next === current.value) return;
     busy = true;
     try {
-      const warning = explorerWarning(id, next);
-      if (warning && !await confirmChange(id, field.getAttribute("aria-label")!, !!next, signal, warning)) return;
-      if (signal.aborted) return;
       content.inert = true;
       const state = await OptimizationService.setExplorer(id, next);
       if (signal.aborted) return;
       renderDesktop(state);
       const actual = state.options.find(o => o.id === id);
-      if (actual?.taskbarSettings) {
+      if (!actual && current.admin && (id === "arrow" || id === "shield")) {
+        showToast("已恢复默认图标标识，重启资源管理器后生效。", "success");
+      } else if (actual?.taskbarSettings) {
         showToast("请在“任务栏项目 → 搜索”中选择显示方式，返回后自动刷新。", "info", 5000);
       } else if (actual?.value !== next) {
         showToast("设置未生效，请检查系统策略", "error");
@@ -193,6 +196,7 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
     if (busy || explorer === (btn.dataset.optPage === "explorer")) return;
     explorer = btn.dataset.optPage === "explorer";
     restart.hidden = !explorer;
+    admin.hidden = true;
     container.querySelector(".page-scroll")!.scrollTop = 0;
     tabs.forEach(tab => {
       tab.classList.toggle("active", tab === btn);

@@ -40,6 +40,7 @@ type ResultItem struct {
 // Callbacks bridges palette actions to the rest of WinKit.
 type Callbacks struct {
 	HidePanel        func()
+	Capture          func()
 	OpenMainTab      func(tab string, search string)
 	ToggleKeymap     func() (bool, error)
 	IsKeymapEnabled  func() bool
@@ -230,14 +231,19 @@ func indexCommands(kmOn bool) []indexedCommand {
 		},
 		{
 			item: ResultItem{
-				ID:       "winkit:open-optimization",
-				Kind:     KindWinKit,
-				Title:    "打开优化设置",
-				Subtitle: "管理 Windows 搜索、小组件、自动更新和安全设置",
-				Badge:    "WinKit",
-				IconName: "sliders",
-				Payload:  "tab:optimization:",
-			},
+				ID: "winkit:capture", Kind: KindWinKit, Title: "截图与录屏", Subtitle: "框选、标注、长截图、英文翻译或录制 MP4 / GIF",
+				Badge: "WinKit", IconName: "capture", Payload: "action:capture",
+			}, text: "截图 录屏 截屏 长截图 翻译 文字识别 截图翻译 录制 视频录制 capture screenshot snip screen record gif mp4 ocr translate changjietu fanyi",
+		},
+		{item: ResultItem{
+			ID:       "winkit:open-optimization",
+			Kind:     KindWinKit,
+			Title:    "打开优化设置",
+			Subtitle: "管理 Windows 搜索、小组件、自动更新和安全设置",
+			Badge:    "WinKit",
+			IconName: "sliders",
+			Payload:  "tab:optimization:",
+		},
 			text: "optimization tweaks uac ceip 搜索热点 小组件 微软客户体验改善计划 windows更新 自动更新 智能应用控制 用户账户控制",
 		},
 		{
@@ -447,6 +453,10 @@ func (e *Engine) Execute(item ResultItem) (string, error) {
 	case KindSystem:
 		return "", runSystemAction(item.Payload)
 	case KindWinKit:
+		if item.Payload == "action:capture" && e.cb.Capture != nil {
+			e.cb.Capture()
+			return "", nil
+		}
 		if item.Payload == "action:toggle-keymap" {
 			if e.cb.ToggleKeymap != nil {
 				enabled, err := e.cb.ToggleKeymap()

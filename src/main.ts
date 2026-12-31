@@ -1,4 +1,4 @@
-import { AppService, events, type OverviewState } from "./mygo";
+import { CaptureService, AppService, events, type OverviewState } from "./mygo";
 import { icons } from "./components/icons";
 import { showToast } from "./components/toast";
 import { mountPalette } from "./views/palette";
@@ -8,7 +8,10 @@ import { renderOptimization } from "./views/optimization";
 import { renderUninstaller } from "./views/uninstaller";
 
 const appEl = document.querySelector<HTMLDivElement>("#app")!;
-if (new URLSearchParams(location.search).get("mode") === "palette") {
+const mode = new URLSearchParams(location.search).get("mode");
+if (mode === "capture") {
+  void import("./views/capture").then(m => m.mountCapture(appEl));
+} else if (mode === "palette") {
   mountPalette(appEl);
 } else {
   mountMainShell(appEl);
@@ -27,6 +30,7 @@ function mountMainShell(root: HTMLElement) {
           <button class="nav-item" data-tab="overview">${icons.grid}概览</button>
           <p class="nav-label">工具</p>
           <button class="nav-item" id="tb-open-palette">${icons.terminalBox}命令面板${icons.external}</button>
+          <button class="nav-item" id="tb-capture">${icons.capture}截图与录屏${icons.external}</button>
           <button class="nav-item" data-tab="keymap">${icons.keyboard}键盘管理器<span id="nav-km-badge" class="status-dot" title="键盘映射已开启" hidden></span></button>
           <button class="nav-item" data-tab="uninstaller">${icons.package}深度卸载器</button>
           <button class="nav-item" data-tab="optimization">${icons.sliders}优化设置</button>
@@ -48,6 +52,8 @@ function mountMainShell(root: HTMLElement) {
   let page = new AbortController();
 
   function syncChrome(state: OverviewState) {
+    root.querySelector<HTMLButtonElement>("#tb-capture")!.title = state.captureShortcutActive
+      ? state.captureShortcut : "可在概览中设置截图快捷键";
     launcher.title = state.activeShortcut || "快捷键未注册";
     folder.title = "打开配置与注册表备份目录\n" + state.dataDir;
     root.querySelector("#version")!.textContent = "v" + state.version;
@@ -74,6 +80,7 @@ function mountMainShell(root: HTMLElement) {
   }
 
   navItems.forEach(btn => btn.addEventListener("click", () => switchTab(btn.dataset.tab!)));
+  root.querySelector<HTMLButtonElement>("#tb-capture")!.onclick = () => void CaptureService.start().catch(err => showToast(String(err), "error"));
   launcher.onclick = () => void AppService.openPalette().catch(err => showToast(String(err), "error"));
   folder.onclick = () => void AppService.openDataDir().catch(err => showToast(String(err), "error"));
   events.navTab.on(({ tab, search }) => switchTab(tab, search));

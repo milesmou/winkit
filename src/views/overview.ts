@@ -1,4 +1,5 @@
 import { AppService, KeymapService, events, type OverviewState, type Status } from "../mygo";
+import { editCaptureShortcut } from "./captureShortcut";
 import { icons } from "../components/icons";
 import { showToast } from "../components/toast";
 import { escHtml, keycaps, pageHeading, selectField, toggle } from "../components/ui";
@@ -39,6 +40,12 @@ export async function renderOverview(
   const shortcuts = new Set(["Alt+Space", "Alt+Shift+Space", "Ctrl+Alt+Space", "Alt+Q", "Ctrl+Shift+P", state.paletteShortcut]);
   const shortcutSelect = selectField("sel-hotkey-preset", "命令面板快捷键",
     [...shortcuts].map(key => `<option>${escHtml(key)}</option>`).join(""));
+  const captureControl = `<div class="capture-control">
+    <button id="retry-capture-key" class="btn btn-subtle" hidden>重试</button>
+    <button id="edit-capture-key" class="btn" aria-label="修改截图快捷键" title="修改截图快捷键">
+      <span></span>${icons.edit}
+    </button>
+  </div>`;
   const appearance = `<div class="segmented" id="theme-seg" role="group" aria-label="外观主题">
     ${themes.map(([id, icon, title]) => `<button class="seg-btn" data-theme="${id}">${icon}${title}</button>`).join("")}
   </div>`;
@@ -70,6 +77,7 @@ export async function renderOverview(
       <div class="setting-list">
         ${setting(icons.command, "命令面板快捷键", "在任意窗口呼出命令面板", shortcutSelect)}
         <div class="infobar infobar-warning" id="hotkey-warning" role="status" hidden></div>
+        ${setting(icons.capture, "截图快捷键", '<span id="capture-key-state" role="status"></span>', captureControl)}
         ${setting(icons.keyboard, "全局键盘映射", "应用已启用的单键和组合键规则", toggle("chk-keymap", "全局键盘映射", false))}
         ${setting(icons.palette, "外观主题", "选择 WinKit 的显示模式", appearance)}
         ${setting(icons.power, "开机自启动", "登录 Windows 后自动运行并驻留托盘", toggle("chk-login", "开机自启动", false))}
@@ -97,6 +105,12 @@ export async function renderOverview(
     syncKeymap(state.keymapStatus);
     login.checked = state.openAtLogin;
     shortcut.value = state.paletteShortcut;
+    const captureKey = state.captureShortcut;
+    find("#edit-capture-key span").textContent = captureKey;
+    find("#retry-capture-key").hidden = state.captureShortcutActive;
+    const status = find("#capture-key-state");
+    status.textContent = state.captureShortcutActive ? "在任意窗口开始截图或录屏" : "快捷键被占用或不可用，请修改或释放后重试";
+    status.classList.toggle("form-error", !state.captureShortcutActive);
     const warning = find("#hotkey-warning");
     warning.hidden = !state.shortcutError;
     warning.textContent = state.shortcutError ?? "";
@@ -132,6 +146,13 @@ export async function renderOverview(
     }
   }
 
+  find("#edit-capture-key").onclick = () => editCaptureShortcut(state.captureShortcut, signal, async key => {
+    state = await AppService.updateCaptureShortcut(key);
+    if (signal.aborted) return;
+    syncSettings();
+    showToast("截图快捷键已设为 " + state.captureShortcut, "success");
+  });
+  find("#retry-capture-key").onclick = () => save(() => AppService.updateCaptureShortcut(state.captureShortcut));
   shortcut.onchange = () => save(() => AppService.updatePaletteShortcut(shortcut.value));
   login.onchange = () => save(() => AppService.setOpenAtLogin(login.checked));
   keymap.onchange = () => save(async () => {
