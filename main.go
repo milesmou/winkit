@@ -700,6 +700,7 @@ func (a *winKitApp) ready(relaunched bool) {
 			})
 		},
 		HidePanel: a.hidePalette,
+		Launch:    a.launchTool,
 	})
 
 	// Start Keyboard Manager if enabled in config

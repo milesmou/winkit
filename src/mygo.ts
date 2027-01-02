@@ -60,6 +60,21 @@ export interface CursorPoint {
   y: number;
 }
 
+export interface DefaultTool {
+  id: string;
+  name: string;
+  path: string;
+  version?: string;
+  installed: boolean;
+  packaged: boolean;
+  registered: boolean;
+  inUse: boolean;
+  menu: boolean;
+  externalMenu: boolean;
+  quick: boolean;
+  files: FileAssociation[];
+}
+
 export interface Entry {
   menuType?: string;
   id: string;
@@ -82,6 +97,12 @@ export interface ExplorerOption {
 export interface ExplorerState {
   isAdmin: boolean;
   options: ExplorerOption[];
+}
+
+export interface FileAssociation {
+  extension: string;
+  handler: string;
+  isDefault: boolean;
 }
 
 export type ItemKind = string;
@@ -386,6 +407,7 @@ export const UninstallerService = {
 
 /** OptimizationService reads and changes local Windows settings. */
 export const OptimizationService = {
+  defaultTools: bind<[], DefaultTool[]>("OptimizationService.DefaultTools", () => []),
   explorerAction: bind<[string], void>("OptimizationService.ExplorerAction", (id: string) => [id]),
   getExplorer: bind<[], ExplorerState>("OptimizationService.GetExplorer", () => []),
   getState: bind<[], State>("OptimizationService.GetState", () => []),
@@ -396,6 +418,11 @@ export const OptimizationService = {
   restore: bind<[string], void>("OptimizationService.Restore", (id: string) => [id]),
   setEnabled: bind<[string, boolean], State>("OptimizationService.SetEnabled", (id: string, enabled: boolean) => [id, enabled]),
   setExplorer: bind<[string, number], ExplorerState>("OptimizationService.SetExplorer", (id: string, index: number) => [id, index]),
+  /**
+   * The bridge accepts only tool/action IDs. A custom path must come from
+   * the native picker, never from a page argument.
+   */
+  toolAction: bind<[string, string], void>("OptimizationService.ToolAction", (id: string, action: string) => [id, action]),
 } as const;
 
 export const ManagementService = {

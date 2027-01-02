@@ -33,6 +33,7 @@ type ResultItem struct {
 
 // Callbacks bridges palette actions to the rest of WinKit.
 type Callbacks struct {
+	Launch    func(mygo.InstalledApp) error
 	Indexed   func()
 	HidePanel func()
 }
@@ -91,10 +92,13 @@ type Engine struct {
 
 // NewEngine creates a Quick Launch engine.
 func NewEngine(cb Callbacks) *Engine {
+	if cb.Launch == nil {
+		cb.Launch = mygo.Shell.LaunchApp
+	}
 	return &Engine{
 		appByID:  make(map[string]mygo.InstalledApp),
 		listApps: mygo.Shell.InstalledApps,
-		launch:   mygo.Shell.LaunchApp,
+		launch:   cb.Launch,
 		cb:       cb,
 	}
 }

@@ -1,4 +1,5 @@
 import { OptimizationService, type Setting, type State, type ExplorerState } from "../mygo";
+import { drawTools, toolAction } from "./defaultTools";
 import { drawExplorer, runExplorerAction } from "./explorer";
 import { icons } from "../components/icons";
 import { confirmAction, escHtml, pageHeading, toggle } from "../components/ui";
@@ -38,6 +39,7 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
       <div class="segmented" role="group" aria-label="设置分类">
         <button class="seg-btn active" data-opt-page="system" aria-pressed="true">${icons.sliders}系统设置</button>
         <button class="seg-btn" data-opt-page="explorer" aria-pressed="false">${icons.folder}Explorer 设置</button>
+        <button class="seg-btn" data-opt-page="tools" aria-pressed="false">${icons.app}默认工具</button>
       </div>
       <button class="btn btn-sm" data-ex-action="restart" hidden>${icons.refresh}重启资源管理器</button>
     </div>
@@ -168,6 +170,19 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
     }
   });
   container.addEventListener("click", async event => {
+    const tool = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-tool-action]");
+    if (tool && page === "tools" && !busy) {
+      busy = refresh.disabled = content.inert = true;
+      try {
+        await toolAction(tool, signal);
+      } catch (err) {
+        if (!signal.aborted) showToast(String(err).replace(/^CallError: /,""), "error");
+      } finally {
+        busy = refresh.disabled = content.inert = false;
+      }
+      if (!signal.aborted && !["download", "guide", "settings"].includes(tool.dataset.toolAction!)) await load();
+      return;
+    }
     const undo = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-restore]");
     if (undo && !busy) {
       const name = undo.closest(".setting-row,.ex-row")?.querySelector("label,strong")?.textContent || "设置";
@@ -204,7 +219,12 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
     if (busy) return;
     busy = refresh.disabled = true;
     try {
-      if (page === "explorer") {
+      if (page === "tools") {
+        description.textContent = "设置文本文件与压缩包的打开方式，管理右键菜单和快速启动。";
+        if (!content.childElementCount) content.innerHTML = '<div class="empty-state" role="status">正在检测默认工具…</div>';
+        const tools = await OptimizationService.defaultTools();
+        if (!signal.aborted) drawTools(content, tools);
+      } else if (page === "explorer") {
         const state = await OptimizationService.getExplorer();
         if (!signal.aborted) renderDesktop(state);
       } else {

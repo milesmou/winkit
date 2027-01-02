@@ -49,6 +49,7 @@ type PopupRule struct {
 
 // Settings holds all persisted WinKit preferences.
 type Settings struct {
+	QuickNotepad3   bool            `json:"quickNotepad3,omitempty"`
 	PinnedApps      []string        `json:"pinnedApps,omitempty"`
 	RecentApps      []string        `json:"recentApps,omitempty"`
 	PopupAllow      []string        `json:"popupAllow,omitempty"`

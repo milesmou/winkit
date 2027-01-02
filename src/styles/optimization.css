@@ -211,3 +211,50 @@ body:has(.optimization-page) .toast { pointer-events: none; }
 .manage-row:has(.manage-icon):hover {background:var(--bg-subtle-hover)}
 .manage-row {transition:background-color .14s}
 .manage-info p {color:var(--text-tertiary)}
+
+/* Default apps use the shell's effective association for each file type. */
+.tools-header, .default-tool header, .tool-actions, .file-summary, .tool-option, .file-handler {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.tools-header, .file-summary { justify-content: space-between; }
+.tools-header { margin: 15px 0 11px; color: var(--text-secondary); font-size: 13px; }
+.default-tool {
+  padding: 16px 20px 4px;
+  margin-bottom: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xl);
+  background: var(--bg-card);
+}
+.default-tool header { gap: 13px; }
+.default-tool .opt-icon { width: 40px; height: 40px; font-size: 21px; }
+.default-tool[data-tool="nanazip"] .opt-icon { color: light-dark(#87600b,#ffd484); background: light-dark(#fff3d9,#403423); }
+.tool-identity, .tool-option > span { flex: 1; min-width: 0; }
+.tool-identity h2 { font-size: 16px; font-weight: 600; }
+.tool-identity h2 small { margin-left: 5px; }
+.tool-identity p, .file-handler span {
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+.default-tool small, .file-summary span { font-size: 12px; font-weight: 400; color: var(--text-secondary); }
+.file-summary { margin: 15px 0 7px; font-size: 13px; }
+.file-handlers { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 6px; margin-bottom: 13px; }
+.file-handler { padding: 7px 10px; background: var(--canvas); border-radius: 7px; justify-content: space-between; }
+.file-handler b { font: 600 13px var(--font-mono); }
+.file-handler.matched { color: var(--accent); background: var(--accent-subtle); }
+.file-handler.matched span { color: inherit; }
+.tool-option { border-top: 1px solid var(--border); min-height: 44px; padding-block: 7px; font-size: 13px; }
+.tool-switch { display: inline-flex; background: transparent; border: 0; border-radius: 12px; cursor: pointer; }
+.tool-switch[aria-checked=true] .switch-track { background: var(--accent); border-color: var(--accent); }
+.tool-switch[aria-checked=true] .switch-track::after { transform: translateX(18px); background: var(--accent-text); }
+@container (max-width: 650px) {
+  .default-tool { padding-inline: 13px; }
+  .file-handlers { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .tool-actions { gap: 5px; }
+  .tool-identity h2 small { display: none; }
+  .tool-option .btn svg { display: none; }
+}
