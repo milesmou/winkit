@@ -28,13 +28,14 @@ export function editCaptureShortcut(
   current: string,
   signal: AbortSignal,
   save: (shortcut: string) => Promise<void>,
+  title = "截图快捷键", preset = "Ctrl+Alt+A",
 ) {
   const dialog = document.createElement("dialog");
   dialog.className = "modal-card capture-hotkey-dialog";
   dialog.setAttribute("aria-labelledby", "cap-key-title");
   dialog.innerHTML = `
     <div class="modal-header">
-      <h2 class="modal-title" id="cap-key-title">截图快捷键</h2>
+      <h2 class="modal-title" id="cap-key-title">${title}</h2>
       <button class="btn btn-subtle btn-icon" aria-label="关闭">${icons.x}</button>
     </div>
     <form id="cap-key-form" class="modal-body form-grid">
@@ -91,7 +92,7 @@ export function editCaptureShortcut(
     e.preventDefault();
     if (!e.repeat) choose([...modifiers.filter((_, i) => flags[i]), key]);
   };
-  dialog.querySelector<HTMLButtonElement>("#cap-key-default")!.onclick = () => choose(["Ctrl", "Alt", "A"]);
+  dialog.querySelector<HTMLButtonElement>("#cap-key-default")!.onclick = () => choose(preset.split("+"));
   dialog.querySelector("form")!.onsubmit = async (e) => {
     e.preventDefault();
     if (pending || submit.disabled) return;

@@ -3,14 +3,12 @@ import { icons } from "./components/icons";
 import { showToast } from "./components/toast";
 import { mountPalette } from "./views/palette";
 import { renderOverview } from "./views/overview";
-import { renderKeymap } from "./views/keymap";
-import { renderManagement } from "./views/management";
-import { renderOptimization } from "./views/optimization";
-import { renderUninstaller } from "./views/uninstaller";
 
 const appEl = document.querySelector<HTMLDivElement>("#app")!;
 const mode = new URLSearchParams(location.search).get("mode");
-if (mode === "popup-picker") {
+if (mode === "pin") {
+  void import("./views/pin").then(m => m.mountPin(appEl));
+} else if (mode === "popup-picker") {
   void import("./views/popupPicker").then(m => m.mountPicker(appEl));
 } else if (mode === "capture") {
   void import("./views/capture").then(m => m.mountCapture(appEl));
@@ -27,19 +25,21 @@ function mountMainShell(root: HTMLElement) {
       <aside class="nav-rail">
         <div class="brand">
           <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 10l4.5 13 4.5-8 4.5 8L25 10" stroke="white" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
-          WinKit
+          <span>WinKit</span>
+          <button id="fold-nav" aria-label="折叠侧栏" title="折叠侧栏">${icons.rail}</button>
         </div>
         <nav aria-label="主导航">
           <button class="nav-item" data-tab="overview">${icons.grid}概览</button>
-          <p class="nav-label">工具</p>
+          <p class="nav-label">常用工具</p>
           <button class="nav-item" id="tb-open-palette">${icons.terminalBox}命令面板${icons.external}</button>
           <button class="nav-item" id="tb-capture">${icons.capture}截图与录屏${icons.external}</button>
           <button class="nav-item" data-tab="keymap">${icons.keyboard}键盘管理器<span id="nav-km-badge" class="status-dot" title="键盘映射已开启" hidden></span></button>
+          <p class="nav-label">系统工具</p>
           <button class="nav-item" data-tab="uninstaller">${icons.package}深度卸载器</button>
-          <button class="nav-item" data-tab="management">${icons.settings}系统管理</button>
+          <button class="nav-item" data-tab="management">${icons.monitor}系统管理</button>
           <button class="nav-item" data-tab="optimization">${icons.sliders}优化设置</button>
         </nav>
-        <button class="nav-item" id="btn-open-datadir">${icons.folder}配置与备份</button>
+        <button class="nav-item" data-tab="settings">${icons.settings}设置</button>
         <footer class="nav-footer">
           <span class="status-dot"></span>托盘运行中
           <button id="version" title="检查更新" aria-label="检查 WinKit 更新"></button>
@@ -51,7 +51,21 @@ function mountMainShell(root: HTMLElement) {
   let content = root.querySelector("main")!;
   const navItems = root.querySelectorAll<HTMLButtonElement>("[data-tab]");
   const kmBadge = root.querySelector<HTMLElement>("#nav-km-badge")!;
-  const folder = root.querySelector<HTMLButtonElement>("#btn-open-datadir")!;
+  const shell = root.querySelector(".shell")!;
+  const fold = root.querySelector<HTMLButtonElement>("#fold-nav")!;
+  const setRail = (compact: boolean) => {
+    shell.classList.toggle("compact",compact);
+    fold.title = compact ? "展开侧栏" : "折叠侧栏";
+    fold.setAttribute("aria-label",fold.title);
+    fold.setAttribute("aria-expanded",String(!compact));
+  };
+  setRail(localStorage.getItem("compactRail") === "1");
+  fold.onclick = () => {
+    const compact = !shell.classList.contains("compact");
+    setRail(compact);
+    localStorage.setItem("compactRail",compact ? "1" : "0");
+  };
+  root.querySelectorAll<HTMLButtonElement>(".nav-item").forEach(b => b.title = b.textContent!.trim());
   const launcher = root.querySelector<HTMLButtonElement>("#tb-open-palette")!;
   const version = root.querySelector<HTMLButtonElement>("#version")!;
   let page = new AbortController();
@@ -63,16 +77,15 @@ function mountMainShell(root: HTMLElement) {
 
   function syncChrome(state: OverviewState) {
     root.querySelector<HTMLButtonElement>("#tb-capture")!.title = state.captureShortcutActive
-      ? state.captureShortcut : "可在概览中设置截图快捷键";
-    launcher.title = state.activeShortcut || "快捷键未注册";
-    folder.title = "打开配置与注册表备份目录\n" + state.dataDir;
+      ? "截图与录屏 · " + state.captureShortcut : "请在设置中更换截图快捷键";
+    launcher.title = "命令面板 · " + (state.activeShortcut || "快捷键未注册");
     version.textContent = state.version ? "v" + state.version : "开发版";
     syncUpdateBadge(state.updates);
     kmBadge.hidden = !state.keymapStatus.enabled;
   }
 
   function switchTab(tab: string, search = "") {
-    const active = tab === "keymap" || tab === "uninstaller" || tab === "management" || tab === "optimization" ? tab : "overview";
+    const active = tab === "settings" || tab === "keymap" || tab === "uninstaller" || tab === "management" || tab === "optimization" ? tab : "overview";
     navItems.forEach(btn => {
       if (btn.dataset.tab === active) btn.setAttribute("aria-current", "page");
       else btn.removeAttribute("aria-current");
@@ -84,17 +97,39 @@ function mountMainShell(root: HTMLElement) {
     next.className = "content-pane";
     content.replaceWith(next);
     content = next;
-    if (active === "overview") void renderOverview(content, page.signal, switchTab, syncChrome);
-    if (active === "keymap") void renderKeymap(content, page.signal);
-    if (active === "management") renderManagement(content, page.signal, search);
-    if (active === "optimization") void renderOptimization(content, page.signal);
-    if (active === "uninstaller") void renderUninstaller(content, page.signal, search);
+    if (active === "overview") return void renderOverview(content, page.signal, switchTab, syncChrome);
+    const { signal } = page;
+    next.innerHTML = '<div class="empty-state" role="status">正在加载…</div>';
+    async function load() {
+      if (active === "settings") {
+        const m=await import("./views/settings");
+        if (!signal.aborted) await m.renderSettings(next,signal,syncChrome,switchTab);
+      } else if (active === "keymap") {
+        const m=await import("./views/keymap");
+        if (!signal.aborted) await m.renderKeymap(next,signal);
+      } else if (active === "management") {
+        const m=await import("./views/management");
+        if (!signal.aborted) m.renderManagement(next,signal,search);
+      } else if (active === "optimization") {
+        const m=await import("./views/optimization");
+        if (!signal.aborted) await m.renderOptimization(next,signal);
+      } else {
+        const m=await import("./views/uninstaller");
+        if (!signal.aborted) await m.renderUninstaller(next,signal,search);
+      }
+    }
+    void load().catch(err=>{
+      if (!signal.aborted) {
+        next.innerHTML = '<div class="empty-state"><button class="btn">加载失败，点击重试</button></div>';
+        next.querySelector("button")!.onclick = () => switchTab(active,search);
+        showToast(String(err),"error");
+      }
+    });
   }
 
   navItems.forEach(btn => btn.addEventListener("click", () => switchTab(btn.dataset.tab!)));
   root.querySelector<HTMLButtonElement>("#tb-capture")!.onclick = () => void CaptureService.start().catch(err => showToast(String(err), "error"));
   launcher.onclick = () => void AppService.openPalette().catch(err => showToast(String(err), "error"));
-  folder.onclick = () => void AppService.openDataDir().catch(err => showToast(String(err), "error"));
   version.onclick = () => void AppService.checkForUpdates().catch(err => showToast(String(err), "error"));
   events.updatesChanged.on(syncUpdateBadge);
   events.navTab.on(({ tab, search }) => switchTab(tab, search));

@@ -1,7 +1,7 @@
 import { OptimizationService, type Setting, type State, type ExplorerState } from "../mygo";
 import { drawExplorer, runExplorerAction } from "./explorer";
 import { icons } from "../components/icons";
-import { escHtml, pageHeading, toggle } from "../components/ui";
+import { confirmAction, escHtml, pageHeading, toggle } from "../components/ui";
 import { showToast } from "../components/toast";
 
 const groups = [
@@ -26,28 +26,8 @@ function confirmChange(id: string, name: string, enabled: boolean, signal: Abort
   if (id === "uac" && !enabled) message = "关闭后，本机管理员账户下的应用可直接获得提升的权限，无需确认。这会降低安全性。标准用户的提示不变。";
   if (!message) return true;
 
-  return new Promise<boolean>(resolve => {
-    const dialog = document.createElement("dialog");
-    dialog.className = "modal-card rule-dialog";
-    dialog.setAttribute("aria-labelledby", "change-title");
-    const verb = id === "updates" && !enabled ? "暂停" : enabled ? "开启" : "关闭";
-    dialog.innerHTML = `
-      <header class="modal-header"><h2 id="change-title" class="modal-title">确定${verb}${name}？</h2></header>
-      <p class="modal-body">${message}</p>
-      <form method="dialog" class="modal-footer">
-        <button class="btn" value="cancel" autofocus>取消</button>
-        <button class="btn ${enabled ? "btn-primary" : "btn-danger"}" value="apply">确认${verb}</button>
-      </form>`;
-    const cancel = () => dialog.close("cancel");
-    signal.addEventListener("abort", cancel, { once: true });
-    dialog.onclose = () => {
-      signal.removeEventListener("abort", cancel);
-      dialog.remove();
-      resolve(dialog.returnValue === "apply");
-    };
-    document.body.appendChild(dialog);
-    dialog.showModal();
-  });
+  const verb = id === "updates" && !enabled ? "暂停" : enabled ? "开启" : "关闭";
+  return confirmAction(signal,`确定${verb}${name}？`,message,"确认"+verb,!enabled);
 }
 
 export async function renderOptimization(container: HTMLElement, signal: AbortSignal) {
@@ -93,6 +73,7 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
           ${row.id === "widgets" && (widgetDenied || item.policyBlocked || item.mode === "restricted") ? `<button id="opt-policy" class="btn btn-sm">组策略 ${icons.external}</button>` : ""}
           ${row.id === "updates" ? `<button id="opt-windowsupdate" class="btn btn-sm">查看更新 ${icons.external}</button>` : ""}
           <span class="opt-status" data-mode="${item.mode}">${labels[item.mode] ?? "未知"}</span>
+          ${item.canRestore && available ? `<button class="btn btn-sm restore-original" data-restore="${row.id}" title="还原首次修改前的值">还原</button>` : ""}
           ${control}
         </div>`;
       }).join("")}</div>`).join("");
@@ -186,7 +167,23 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
       content.querySelector<HTMLElement>("#ex-" + id)?.focus({ preventScroll: true });
     }
   });
-  container.addEventListener("click", event => {
+  container.addEventListener("click", async event => {
+    const undo = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-restore]");
+    if (undo && !busy) {
+      const name = undo.closest(".setting-row,.ex-row")?.querySelector("label,strong")?.textContent || "设置";
+      const id = undo.dataset.restore!;
+      const warning = id === "uac" ? "原值可能允许管理员应用静默提权。" : id === "updates" ? "原值可能包含暂停更新日期。" : "";
+      busy = true;
+      try {
+        if (!await confirmAction(signal,`还原“${name}”？`,warning+"将恢复首次修改前的值，覆盖此后在其他位置做的更改。","确认还原",!!warning)) return;
+        content.inert = true;
+        await OptimizationService.restore(id);
+        if (!signal.aborted) showToast(page==="explorer" ? "已还原，部分设置需重启资源管理器" : "已还原原始设置","success");
+      } catch(e) { if (!signal.aborted) showToast(String(e),"error"); }
+      finally { content.inert = busy = false; }
+      if (!signal.aborted) await load();
+      return;
+    }
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-ex-action]");
     if (button && !busy && !button.disabled) void runExplorerAction(button);
   });

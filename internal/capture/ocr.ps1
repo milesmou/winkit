@@ -13,9 +13,14 @@ function Wait-OcrOperation($operation, [type] $resultType) {
     $task = $asTask.MakeGenericMethod($resultType).Invoke($null, @($operation))
     $task.GetAwaiter().GetResult()
 }
-$lang = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | Where-Object LanguageTag -Like 'en-*' | Select-Object -First 1
-if (!$lang) { exit 3 }
-$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+if ($ocrLanguage -eq 'auto') {
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+} else {
+    $lang = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | Where-Object LanguageTag -Like "$ocrLanguage-*" | Select-Object -First 1
+    if (!$lang) { exit 3 }
+    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
+}
+if (!$engine) { exit 3 }
 $stream = [Windows.Storage.Streams.InMemoryRandomAccessStream]::new()
 $writer = [Windows.Storage.Streams.DataWriter]::new($stream)
 $writer.WriteBytes([Convert]::FromBase64String([Console]::In.ReadToEnd()))
@@ -24,4 +29,4 @@ $stream.Seek(0)
 $decoder = Wait-OcrOperation ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
 $bitmap = Wait-OcrOperation $decoder.GetSoftwareBitmapAsync() ([Windows.Graphics.Imaging.SoftwareBitmap])
 $result = Wait-OcrOperation $engine.RecognizeAsync($bitmap) ([Windows.Media.Ocr.OcrResult])
-[Console]::Write($result.Text)
+[Console]::Write(($result.Lines | ForEach-Object { $_.Text }) -join [Environment]::NewLine)

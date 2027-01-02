@@ -2,6 +2,8 @@ const svg = (paths: string) =>
   `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
 
 export const icons = {
+  rail: svg(`<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>`),
+  pin: svg(`<path d="M8 3h8m-7 0v6l-4 5h14l-4-5V3m-3 11v7"/>`),
   capture: svg(`<path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3"/><rect x="7" y="8" width="10" height="8" rx="1.5"/>`),
   volumeUp: svg(`<path d="M3 9h4l5-4v14l-5-4H3zM16 9a5 5 0 0 1 0 6M19 5.5a9 9 0 0 1 0 13"/>`),
   volumeDown: svg(`<path d="M4 9h4l5-4v14l-5-4H4zM17 9a5 5 0 0 1 0 6"/>`),

@@ -32,3 +32,27 @@ export function selectField(id: string, label: string, options: string) {
     ${icons.chevronDown}
   </span>`;
 }
+
+export function confirmAction(signal: AbortSignal, title:string, message:string, action:string, danger=false) {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise<boolean>(resolve => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "modal-card rule-dialog";
+    dialog.setAttribute("aria-label",title);
+    dialog.innerHTML = `<header class="modal-header"><h2 class="modal-title">${escHtml(title)}</h2></header>
+      <p class="modal-body">${escHtml(message)}</p>
+      <form method="dialog" class="modal-footer">
+        <button class="btn" value="cancel" autofocus>取消</button>
+        <button class="btn ${danger ? "btn-danger" : "btn-primary"}" value="apply">${escHtml(action)}</button>
+      </form>`;
+    const cancel = () => dialog.close("cancel");
+    signal.addEventListener("abort",cancel,{once:true});
+    dialog.onclose = () => {
+      signal.removeEventListener("abort",cancel);
+      dialog.remove();
+      resolve(!signal.aborted && dialog.returnValue === "apply");
+    };
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  });
+}

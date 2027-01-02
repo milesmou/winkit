@@ -126,3 +126,8 @@
 .cap-translation small { display: block; color: #bec9dc; font-size: 12px; margin: 12px 0 18px; line-height: 1.65; }
 .cap-translation #cap-submit { margin-left: auto; }
 .cap-long :is(#cap-scroll,#cap-record) { display: none; }
+
+.cap-ocr textarea {height: min(34vh,290px); max-height:none; margin-top:14px;user-select:text;}
+.cap-ocr select {color:inherit; background:#2b3547; padding:5px 11px; border:1px solid #ffffff22; border-radius:6px;}
+#ocr-retry {margin-left:auto}
+#ocr-copy {background:#8db2ff; color:#101c34}

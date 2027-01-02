@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -19,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
@@ -70,6 +70,7 @@ type KeymapState struct {
 
 // Events emitted from Go to frontend pages.
 var (
+	PaletteIndexed = mygo.NewEvent[int]("palette:indexed")
 	PaletteOpened  = mygo.NewEvent[bool]("palette:opened")
 	NavigateTab    = mygo.NewEvent[NavPayload]("nav:tab")
 	KeymapChanged  = mygo.NewEvent[keymap.Status]("keymap:changed")
@@ -97,7 +98,7 @@ type winKitApp struct {
 	restarting        atomic.Bool
 	scanMu            sync.Mutex
 	pendingScan       uninstaller.ScanResult
-	iconCache         sync.Map // path -> data URI
+	panelIdle         *time.Timer
 }
 
 var app = &winKitApp{
@@ -148,15 +149,29 @@ func (AppService) GetOverview() OverviewState {
 // UpdatePaletteShortcut changes the global hotkey that summons the Command Palette.
 func (AppService) UpdatePaletteShortcut(shortcut string) (OverviewState, error) {
 	sc := strings.TrimSpace(shortcut)
-	if sc == "" {
-		return AppService{}.GetOverview(), fmt.Errorf("快捷键不能为空")
+	app.captureShortcutMu.Lock()
+	defer app.captureShortcutMu.Unlock()
+	cfg := app.store.Get()
+	if err := checkShortcut(sc, cfg.CaptureShortcut); err != nil {
+		return OverviewState{}, err
 	}
+	app.mu.RLock()
+	previous := app.activeShortcut
+	app.mu.RUnlock()
 	if err := app.registerPaletteShortcut(sc); err != nil {
-		return AppService{}.GetOverview(), err
+		return OverviewState{}, err
 	}
-	_, err := app.store.Update(func(s *config.Settings) {
-		s.PaletteShortcut = sc
-	})
+	_, err := app.store.Update(func(s *config.Settings) { s.PaletteShortcut = sc })
+	if err != nil && previous != sc {
+		if previous != "" {
+			_ = app.registerPaletteShortcut(previous)
+		} else {
+			mygo.GlobalShortcut.Unregister(sc)
+			app.mu.Lock()
+			app.activeShortcut = ""
+			app.mu.Unlock()
+		}
+	}
 	app.syncTrayMenu()
 	return AppService{}.GetOverview(), err
 }
@@ -176,13 +191,24 @@ type shortcutRegistry interface {
 	Unregister(string)
 }
 
-func (a *winKitApp) bindCaptureShortcut(sc string, keys shortcutRegistry) error {
+func checkShortcut(sc, other string) error {
 	mods, vk, err := keymap.ParseCombo(sc)
 	if err != nil || (mods == 0 && vk != keymap.VKPrintScreen && (vk < 0x70 || vk > 0x7b)) {
 		return fmt.Errorf("请使用组合键，或单独使用 F1 至 F12、PrintScreen")
 	}
+	om, ov, oe := keymap.ParseCombo(other)
+	if oe == nil && mods == om && vk == ov {
+		return errors.New("与另一个 WinKit 全局快捷键冲突，请更换组合键")
+	}
+	return nil
+}
+
+func (a *winKitApp) bindCaptureShortcut(sc string, keys shortcutRegistry) error {
 	a.captureShortcutMu.Lock()
 	defer a.captureShortcutMu.Unlock()
+	if err := checkShortcut(sc, a.store.Get().PaletteShortcut); err != nil {
+		return err
+	}
 	a.mu.RLock()
 	old := a.activeCapture
 	a.mu.RUnlock()
@@ -317,6 +343,14 @@ func (OptimizationService) SetExplorer(id string, index int) (optimization.Explo
 	return optimization.ReadExplorer(), nil
 }
 
+func (OptimizationService) Restore(id string) error {
+	err := optimization.Restore(id)
+	if errors.Is(err, optimization.ErrAdminRequired) {
+		_, err = runAdminTask(adminTask{Action: "restoreSetting", ID: id})
+	}
+	return err
+}
+
 func (OptimizationService) ExplorerAction(id string) error {
 	return optimization.ExplorerAction(id)
 }
@@ -356,12 +390,17 @@ type PaletteService struct{}
 
 // Search returns ranked Command Palette results for query.
 func (PaletteService) Search(query string) []palette.ResultItem {
-	return app.paletteEngine.Search(query)
+	cfg := app.store.Get()
+	return app.paletteEngine.QuickSearch(query, cfg.PinnedApps, cfg.RecentApps)
 }
 
 // Execute runs the chosen Command Palette result.
 func (PaletteService) Execute(item palette.ResultItem) (string, error) {
-	return app.paletteEngine.Execute(item)
+	message, err := app.paletteEngine.Execute(item)
+	if err == nil && item.Kind == palette.KindApp {
+		_, _ = app.store.Update(func(s *config.Settings) { s.RecentApps = promote(s.RecentApps, item.Payload, 10) })
+	}
+	return message, err
 }
 
 // GetIcon returns a base64 PNG data URI for an app path.
@@ -565,18 +604,7 @@ func (UninstallerService) ListUWP(includeSystem bool) ([]uninstaller.AppEntry, e
 
 // GetAppIcon extracts and caches an application's icon as a PNG data URI.
 func (UninstallerService) GetAppIcon(iconPath string) string {
-	if iconPath == "" {
-		return ""
-	}
-	if v, ok := app.iconCache.Load(iconPath); ok {
-		return v.(string)
-	}
-	uri := ""
-	if data, err := mygo.Shell.FileIcon(iconPath, 32); err == nil && len(data) > 0 {
-		uri = "data:image/png;base64," + base64.StdEncoding.EncodeToString(data)
-	}
-	app.iconCache.Store(iconPath, uri)
-	return uri
+	return app.paletteEngine.GetIcon(iconPath)
 }
 
 // Uninstall runs an application's uninstaller and automatically scans for leftovers afterwards.
@@ -661,10 +689,12 @@ func (a *winKitApp) ready(relaunched bool) {
 		dataDir = filepath.Join(os.Getenv("APPDATA"), "WinKit")
 	}
 	a.store = config.NewStore(dataDir)
+	go cleanRecordings(recordingTempDir(), time.Now().Add(-24*time.Hour))
 	cfg := a.store.Get()
 	applyPopups()
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
 		subscription.stop()
+		modelPrefetch.Cancel()
 		_ = management.ApplyPopups(config.Settings{}, nil)
 	})
 
@@ -681,6 +711,13 @@ func (a *winKitApp) ready(relaunched bool) {
 	a.keymapEngine.OnCapture = func() { startCapture(false) }
 	// Initialize Command Palette engine
 	a.paletteEngine = palette.NewEngine(palette.Callbacks{
+		Indexed: func() {
+			mygo.RunOnMain(func() {
+				if !a.quitting && a.panelWin != nil && a.panelWin.IsVisible() {
+					_ = PaletteIndexed.Emit(a.panelWin, a.paletteEngine.AppCount())
+				}
+			})
+		},
 		HidePanel:   a.hidePalette,
 		Capture:     func() { startCapture(false) },
 		OpenMainTab: a.openMainWindow,
@@ -693,7 +730,6 @@ func (a *winKitApp) ready(relaunched bool) {
 			return st.Status.Enabled, err
 		},
 	})
-	a.paletteEngine.RefreshApps()
 
 	// Start Keyboard Manager if enabled in config
 	if cfg.KeymapEnabled {
@@ -701,31 +737,6 @@ func (a *winKitApp) ready(relaunched bool) {
 			log.Printf("keymap init: %v", err)
 		}
 	}
-
-	// Create the hidden command palette with a single native rounded edge.
-	a.panelWin = mygo.NewWindow(mygo.WindowOptions{
-		Title:           "WinKit Command Palette",
-		Panel:           true,
-		Hidden:          true,
-		Frameless:       true,
-		CornerRadius:    8, // DWM owns the outer clip, including at fractional DPI.
-		Width:           680,
-		Height:          460,
-		DisableResize:   true,
-		BackgroundColor: "light-dark(#fbfcff, #191e29)",
-		URL:             "/?mode=palette",
-	})
-	sysutil.HideWindowBorder(a.panelWin.NativeHandle())
-	a.panelWin.OnClose(func(e *mygo.CloseEvent) {
-		if a.quitting {
-			return
-		}
-		e.PreventDefault()
-		a.panelWin.Hide()
-	})
-	a.panelWin.OnBlur(func() {
-		a.panelWin.Hide()
-	})
 
 	registerStartupShortcut(cfg.PaletteShortcut, a.registerPaletteShortcut)
 	if err := a.bindCaptureShortcut(cfg.CaptureShortcut, mygo.GlobalShortcut); err != nil {
@@ -840,36 +851,92 @@ func (a *winKitApp) registerPaletteShortcut(shortcut string) error {
 	return nil
 }
 
-func (a *winKitApp) togglePalette() {
-	if a.panelWin == nil {
+func (a *winKitApp) createPalette() {
+	// Create the hidden command palette with a single native rounded edge.
+	a.panelWin = mygo.NewWindow(mygo.WindowOptions{
+		Title:           "WinKit Command Palette",
+		Panel:           true,
+		Hidden:          true,
+		Frameless:       true,
+		CornerRadius:    8, // DWM owns the outer clip, including at fractional DPI.
+		Width:           680,
+		Height:          460,
+		DisableResize:   true,
+		BackgroundColor: "light-dark(#fbfcff, #191e29)",
+		URL:             "/?mode=palette",
+	})
+	sysutil.HideWindowBorder(a.panelWin.NativeHandle())
+	a.panelWin.OnClose(func(e *mygo.CloseEvent) {
+		if a.quitting {
+			return
+		}
+		e.PreventDefault()
+		a.parkPalette()
+	})
+	a.panelWin.OnBlur(func() {
+		a.parkPalette()
+	})
+
+}
+func (a *winKitApp) parkPalette() {
+	w := a.panelWin
+	if w == nil || a.quitting {
 		return
 	}
-	if a.panelWin.IsVisible() {
-		a.panelWin.Hide()
+	if w.IsVisible() {
+		w.Hide()
+	}
+	if a.panelIdle != nil {
+		a.panelIdle.Stop()
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(5*time.Minute, func() {
+		mygo.RunOnMain(func() {
+			if !a.quitting && a.panelIdle == timer && a.panelWin == w && !w.IsVisible() {
+				a.panelWin = nil
+				a.panelIdle = nil
+				w.Destroy()
+			}
+		})
+	})
+	a.panelIdle = timer
+}
+func (a *winKitApp) togglePalette() {
+	if a.panelWin != nil && a.panelWin.IsVisible() {
+		a.parkPalette()
 	} else {
 		a.showPalette()
 	}
 }
 
-func (a *winKitApp) showPalette() {
-	if a.panelWin == nil {
+func (a *winKitApp) showPalette() { mygo.RunOnMain(a.presentPalette) }
+func (a *winKitApp) presentPalette() {
+	if a.quitting {
 		return
 	}
+	if a.panelIdle != nil {
+		a.panelIdle.Stop()
+		a.panelIdle = nil
+	}
+	a.paletteEngine.EnsureApps()
+	if a.panelWin == nil {
+		a.createPalette()
+	}
 	d := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
-	w, h := a.panelWin.Size()
-	x := d.WorkArea.X + (d.WorkArea.Width-w)/2
-	y := d.WorkArea.Y + (d.WorkArea.Height-h)/4
-	a.panelWin.SetPosition(x, y)
-	a.paletteEngine.RefreshApps()
+	area := d.WorkArea
+	w, h := min(680, area.Width), min(460, area.Height)
+	a.panelWin.SetBounds(mygo.Rectangle{X: area.X + (area.Width-w)/2, Y: area.Y + (area.Height-h)/4, Width: w, Height: h})
 	a.panelWin.Show()
 	a.panelWin.Focus()
 	_ = PaletteOpened.Emit(a.panelWin, true)
 }
 
 func (a *winKitApp) hidePalette() {
-	if a.panelWin != nil {
-		a.panelWin.Hide()
-	}
+	mygo.RunOnMain(func() {
+		if a.panelWin != nil {
+			a.parkPalette()
+		}
+	})
 }
 
 func (a *winKitApp) openMainWindow(tab string, search string) {

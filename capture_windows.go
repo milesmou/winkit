@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -64,6 +65,9 @@ type captureSession struct {
 }
 
 var currentCapture atomic.Pointer[captureSession]
+
+// A prefetch explicitly started in Settings outlives the capture overlay.
+var modelPrefetch capture.TranslationModel
 var captureCleanup sync.WaitGroup
 
 func encodeScreen(img *image.RGBA) (string, error) {
@@ -240,13 +244,9 @@ func (CaptureService) Export(ctx context.Context, encoded string, save bool) (bo
 	if err != nil {
 		return false, err
 	}
-	data, err := base64.StdEncoding.DecodeString(encoded)
+	data, _, err := decodeCapture(encoded)
 	if err != nil {
 		return false, err
-	}
-	cfg, err := png.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width > 32767 || cfg.Height > 32767 || cfg.Width*cfg.Height > 64<<20 {
-		return false, errors.New("无效的截图")
 	}
 	return exportPNG(s.win, data, save)
 }
@@ -350,7 +350,11 @@ func (CaptureService) StartRecording(ctx context.Context, fps int, cursor bool) 
 	if (format != "mp4" && format != "gif") || s.stop != nil || s.win.IsDestroyed() {
 		return errors.New("请先选择录制区域")
 	}
-	temp, err := os.CreateTemp("", "winkit-*."+format)
+	dir := recordingTempDir()
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(dir, "recording-*."+format)
 	if err != nil {
 		return err
 	}
@@ -586,13 +590,21 @@ func (CaptureService) Recognize(ctx context.Context, encoded string) (string, er
 	if _, err := session(ctx); err != nil {
 		return "", err
 	}
-	return capture.Recognize(ctx, encoded)
+	return capture.Recognize(ctx, encoded, "en")
 }
 
 func (CaptureService) TranslationModel(ctx context.Context, start bool) (capture.ModelProgress, error) {
 	s, err := session(ctx)
 	if err != nil {
 		return capture.ModelProgress{}, err
+	}
+	if p := modelPrefetch.Status(false); p.State == "checking" || p.State == "downloading" {
+		// Wait for the background writer before verifying this session's assets.
+		if start {
+			s.model.Status(true)
+		}
+		p.Source = "后台下载 · " + p.Source
+		return p, nil
 	}
 	return s.model.Status(start), nil
 }
@@ -618,4 +630,53 @@ func (CaptureService) CopyText(ctx context.Context, text string) error {
 	}
 	mygo.Clipboard.WriteText(text)
 	return nil
+}
+
+func (CaptureService) ExtractText(ctx context.Context, encoded, lang string) (string, error) {
+	if _, err := session(ctx); err != nil {
+		return "", err
+	}
+	return capture.Recognize(ctx, encoded, lang)
+}
+
+func recordingTempDir() string { return filepath.Join(os.TempDir(), "WinKit", "Recordings") }
+
+// An interrupted recording may still be useful. Leave it for a day and
+// never clean unrelated files or follow symlinks in the temporary folder.
+func cleanRecordings(dir string, before time.Time) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	list, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return
+	}
+	for _, entry := range list {
+		name := entry.Name()
+		ext := filepath.Ext(name)
+		serial := strings.TrimSuffix(strings.TrimPrefix(name, "recording-"), ext)
+		if !strings.HasPrefix(name, "recording-") || (ext != ".mp4" && ext != ".gif") || len(serial) == 0 || strings.Trim(serial, "0123456789") != "" {
+			continue
+		}
+		info, err := root.Lstat(name)
+		if err == nil && info.Mode().IsRegular() && info.ModTime().Before(before) {
+			_ = root.Remove(name)
+		}
+	}
+}
+
+func (AppService) ModelDownload(action string) capture.ModelProgress {
+	if action == "pause" {
+		modelPrefetch.Cancel()
+	}
+	if action == "start" {
+		return modelPrefetch.Prefetch()
+	}
+	p := modelPrefetch.Status(false)
+	if p.State == "idle" || p.State == "ready" {
+		return capture.CachedModel()
+	}
+	return p
 }

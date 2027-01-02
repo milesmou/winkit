@@ -105,6 +105,16 @@ type edit struct {
 
 // Roll back our own changes on a partial failure, including originally absent values.
 func apply(s store, edits ...edit) (err error) {
+	// Save the first original in the same rollback transaction.
+	if t, ok := s.(tracked); ok {
+		op, e := t.backup()
+		if e != nil {
+			return e
+		}
+		if op.path != "" {
+			edits = append([]edit{op}, edits...)
+		}
+	}
 	var undo []edit
 	defer func() {
 		if err == nil {

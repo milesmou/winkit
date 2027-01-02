@@ -13,7 +13,8 @@ export function showToast(message: string, kind: "info" | "success" | "error" = 
   const el = document.createElement("div");
   el.className = `toast toast-${kind}`;
   el.setAttribute("role", kind === "error" ? "alert" : "status");
-  el.textContent = message;
+  el.textContent = message.replace(/^(?:Error: |CallError: )+/,"");
+  while (stack.childElementCount >= 3) stack.firstElementChild?.remove();
   stack.appendChild(el);
   window.setTimeout(() => {
     el.style.opacity = "0";

@@ -71,6 +71,7 @@ export interface Entry {
 }
 
 export interface ExplorerOption {
+  canRestore?: boolean;
   id: string;
   value: number;
   admin: boolean;
@@ -177,6 +178,7 @@ export interface PopupRule {
 }
 
 export interface PopupState {
+  allow: string[];
   community: boolean;
   checking: boolean;
   checked: string;
@@ -194,6 +196,8 @@ export interface Region {
 }
 
 export interface ResultItem {
+  pinned?: boolean;
+  recent?: boolean;
   id: string;
   kind: ItemKind;
   title: string;
@@ -213,6 +217,7 @@ export interface ScanResult {
 }
 
 export interface Setting {
+  canRestore?: boolean;
   id: string;
   mode: string;
   detail?: string;
@@ -253,10 +258,12 @@ export interface UpdatePreferences {
 /** AppService exposes general WinKit controls, settings, and window navigation. */
 export const AppService = {
   checkForUpdates: bind<[], void>("AppService.CheckForUpdates", () => []),
+  clearRecentApps: bind<[], void>("AppService.ClearRecentApps", () => []),
   /** GetOverview returns live status and configuration for the Overview dashboard. */
   getOverview: bind<[], OverviewState>("AppService.GetOverview", () => []),
   /** HidePalette hides the floating Command Palette panel. */
   hidePalette: bind<[], void>("AppService.HidePalette", () => []),
+  modelDownload: bind<[string], ModelProgress>("AppService.ModelDownload", (action: string) => [action]),
   /** OpenDataDir opens WinKit's configuration and backup directory in Explorer. */
   openDataDir: bind<[], void>("AppService.OpenDataDir", () => []),
   /** OpenPalette displays the floating Command Palette panel. */
@@ -291,10 +298,14 @@ export const CaptureService = {
    * round trip through WebView2. Canceling the save dialog keeps the session.
    */
   exportScroll: bind<[boolean], boolean>("CaptureService.ExportScroll", (save: boolean) => [save]),
+  extractText: bind<[string, string], string>("CaptureService.ExtractText", (encoded: string, lang: string) => [encoded, lang]),
   finishRecording: bind<[], number>("CaptureService.FinishRecording", () => []),
   finishScroll: bind<[], string>("CaptureService.FinishScroll", () => []),
   frame: bind<[], CaptureFrame>("CaptureService.Frame", () => []),
   pauseRecording: bind<[boolean], void>("CaptureService.PauseRecording", (paused: boolean) => [paused]),
+  pin: bind<[string], void>("CaptureService.Pin", (encoded: string) => [encoded]),
+  pinAction: bind<[string, number], void>("CaptureService.PinAction", (action: string, value: number) => [action, value]),
+  pinImage: bind<[], string>("CaptureService.PinImage", () => []),
   recognize: bind<[string], string>("CaptureService.Recognize", (encoded: string) => [encoded]),
   reset: bind<[], void>("CaptureService.Reset", () => []),
   saveRecording: bind<[], boolean>("CaptureService.SaveRecording", () => []),
@@ -308,10 +319,12 @@ export const CaptureService = {
 
 /** PaletteService powers the floating Command Palette panel. */
 export const PaletteService = {
+  appAction: bind<[string, string], void>("PaletteService.AppAction", (id: string, action: string) => [id, action]),
   /** Execute runs the chosen Command Palette result. */
   execute: bind<[ResultItem], string>("PaletteService.Execute", (item: ResultItem) => [item]),
   /** GetIcon returns a base64 PNG data URI for an app path. */
   getIcon: bind<[string], string>("PaletteService.GetIcon", (path: string) => [path]),
+  localTarget: bind<[string], string>("PaletteService.LocalTarget", (id: string) => [id]),
   /** Refresh triggers an asynchronous reload of installed apps. */
   refresh: bind<[], void>("PaletteService.Refresh", () => []),
   /** Search returns ranked Command Palette results for query. */
@@ -373,6 +386,7 @@ export const OptimizationService = {
   openUpdates: bind<[], void>("OptimizationService.OpenUpdates", () => []),
   openWidgetPolicy: bind<[], void>("OptimizationService.OpenWidgetPolicy", () => []),
   openWidgetStore: bind<[], void>("OptimizationService.OpenWidgetStore", () => []),
+  restore: bind<[string], void>("OptimizationService.Restore", (id: string) => [id]),
   setEnabled: bind<[string, boolean], State>("OptimizationService.SetEnabled", (id: string, enabled: boolean) => [id, enabled]),
   setExplorer: bind<[string, number], ExplorerState>("OptimizationService.SetExplorer", (id: string, index: number) => [id, index]),
 } as const;
@@ -388,9 +402,11 @@ export const ManagementService = {
 } as const;
 
 export const PopupService = {
+  addAllowed: bind<[], PopupState>("PopupService.AddAllowed", () => []),
   getState: bind<[], PopupState>("PopupService.GetState", () => []),
   pick: bind<[], void>("PopupService.Pick", () => []),
   refreshCommunity: bind<[], PopupState>("PopupService.RefreshCommunity", () => []),
+  removeAllowed: bind<[string], PopupState>("PopupService.RemoveAllowed", (path: string) => [path]),
   removeRule: bind<[string], PopupState>("PopupService.RemoveRule", (id: string) => [id]),
   /**
    * Only an index from the current frozen picker can be selected. The web page
@@ -406,6 +422,7 @@ export const PopupService = {
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
+  paletteIndexed: event<number>("palette:indexed"),
   paletteOpened: event<boolean>("palette:opened"),
   navTab: event<NavPayload>("nav:tab"),
   keymapChanged: event<Status>("keymap:changed"),

@@ -16,6 +16,12 @@ export function mountTranslation(
   let generation = 0;
   let worker: Worker | undefined;
   let preparing = false;
+  let idle = 0;
+  function release() {
+    clearTimeout(idle);
+    worker?.terminate();
+    worker = undefined;
+  }
 
   function update(busy: boolean) {
     source.readOnly = busy;
@@ -31,11 +37,13 @@ export function mountTranslation(
   }
 
   async function translate() {
+    clearTimeout(idle);
     const request = ++generation;
     const text = source.value.trim();
     copy.disabled = true;
     update(true);
     if (!text || text.length > 4000) {
+      release();
       fail("请将原文控制在 1 到 4000 个字符之间。");
       return;
     }
@@ -58,7 +66,7 @@ export function mountTranslation(
             progress.max = p.total;
             progress.value = p.done;
             const mb = (n: number) => (n / 1e6).toFixed(1);
-            result.textContent = `${p.source} · 正在下载  ${mb(p.done)} / ${mb(p.total)} MB\n关闭可暂停下载，下次使用时继续。`;
+            result.textContent = `${p.source} · 正在下载  ${mb(p.done)} / ${mb(p.total)} MB\n${p.source.startsWith("后台下载") ? "可在设置中管理后台下载。" : "关闭可暂停下载，下次使用时继续。"}`;
           }
           await new Promise(resolve => setTimeout(resolve, 250));
         }
@@ -73,8 +81,7 @@ export function mountTranslation(
       }
       const failed = () => {
         if (request !== generation) return;
-        worker?.terminate();
-        worker = undefined;
+        release();
         fail("本机翻译失败，请缩短原文或更新 WebView2 后重试。");
       };
       worker.onerror = failed;
@@ -85,6 +92,7 @@ export function mountTranslation(
           result.textContent = "正在本机翻译…";
           return;
         }
+        idle = window.setTimeout(release, 90000);
         result.textContent = data.text;
         copy.disabled = false;
         update(false);
@@ -126,8 +134,7 @@ export function mountTranslation(
   copy.onclick = () => void api.copyText(result.textContent!).then(() => dialog.close());
   dialog.onclose = () => {
     generation++;
-    worker?.terminate();
-    worker = undefined;
+    release();
     if (preparing) void api.cancelModel();
     preparing = false;
     progress.hidden = true;

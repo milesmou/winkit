@@ -1,0 +1,10 @@
+.pin-window { position:fixed; inset:0; background:#171b22; --app-region:drag; }
+.pin-window img { width:100%;height:100%;object-fit:contain;pointer-events:none }
+.pin-tools,.pin-window output { position:absolute; background:#101622e8;color:white; border-radius:7px; }
+.pin-tools { display:flex; top:6px; right:6px; padding:3px; opacity:0; transition:opacity .15s; --app-region:no-drag }
+.pin-window:hover .pin-tools,.pin-tools:focus-within { opacity:1; }
+.pin-tools button { cursor:pointer; border:none; color:white; font-size:12px; background:none; width:31px; height:28px; display:grid;place-items:center; border-radius:4px }
+.pin-tools svg {width:16px;height:16px}
+.pin-tools button:hover { background:#ffffff30 }
+.pin-tools button:last-child:hover { background:#c42b1c }
+.pin-window output { bottom:7px; left:50%; transform:translateX(-50%); padding:5px 9px; font-size:12px; white-space:nowrap;pointer-events:none }

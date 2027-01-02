@@ -1,3 +1,4 @@
+import { confirmAction } from "../components/ui";
 import { escHtml, pageHeading, selectField } from "../components/ui";
 import {
   AppService,
@@ -18,6 +19,7 @@ function loadIcon(path: string) {
       iconCache.delete(path);
       return "";
     });
+    if (iconCache.size >= 256) iconCache.clear();
     iconCache.set(path, icon);
   }
   return icon;
@@ -277,9 +279,8 @@ export async function renderUninstaller(container: HTMLElement, signal: AbortSig
   }
 
   async function doForceRemove(app: AppEntry) {
-    const ok = window.confirm(
-      `确定要强制移除 “${app.name}” 的卸载条目吗？\n\n此操作只会备份并移除注册表中的卸载条目，不会卸载程序或删除应用文件。`,
-    );
+    const ok = await confirmAction(signal,`强制移除“${app.name}”的卸载条目？`,
+      "此操作只会备份并移除注册表中的卸载条目，不会卸载程序或删除应用文件。","确认移除",true);
     if (!ok) return;
     try {
       await UninstallerService.forceRemove(app);

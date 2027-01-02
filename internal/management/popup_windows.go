@@ -165,12 +165,16 @@ type popupMonitor struct {
 	sync.Mutex
 	hook      uintptr
 	rules     []config.PopupRule
+	allow     []string
 	community *community.Rules
 	pending   map[windows.HWND]*time.Timer
 }
 
 var monitor popupMonitor
-var shownCallback = syscall.NewCallback(func(hook, event uintptr, w windows.HWND, object, child, thread, at uintptr) uintptr {
+
+// WinEventProc passes DWORD/LONG values, even on x64. Reading a LONG as
+// uintptr would sometimes reject CHILDID_SELF due to undefined upper bits.
+var shownCallback = syscall.NewCallback(func(hook uintptr, event uint32, w windows.HWND, object, child int32, thread, at uint32) uintptr {
 	if w != 0 && object == 0 && child == 0 {
 		// Avoid queuing an inspection for each control in a newly shown window.
 		if style, _, _ := popupStyle.Call(uintptr(w), ^uintptr(15)); uint32(style)&0x80000000 != 0 {
@@ -180,8 +184,13 @@ var shownCallback = syscall.NewCallback(func(hook, event uintptr, w windows.HWND
 	return 0
 })
 
-// An explicit user choice (including a disabled rule) overrides the feed.
+// Allowlisted paths always win, followed by explicit rules and then the feed.
 func (m *popupMonitor) matches(candidate config.PopupRule, w windows.HWND) bool {
+	for _, path := range m.allow {
+		if strings.EqualFold(path, candidate.Path) {
+			return false
+		}
+	}
 	for _, rule := range m.rules {
 		if SamePopup(candidate, rule) {
 			return rule.Enabled
@@ -243,6 +252,7 @@ func ApplyPopups(cfg config.Settings, feed *community.Rules) error {
 		timer.Stop()
 	}
 	monitor.pending = make(map[windows.HWND]*time.Timer)
+	monitor.allow = cfg.PopupAllow
 	monitor.rules = rules
 	monitor.community = feed
 	monitor.Unlock()

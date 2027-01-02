@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"golang.org/x/sys/windows"
@@ -18,6 +20,7 @@ type popupTarget struct {
 	rule   config.PopupRule
 }
 type PopupState struct {
+	Allow       []string           `json:"allow"`
 	Community   bool               `json:"community"`
 	Checking    bool               `json:"checking"`
 	Checked     string             `json:"checked"`
@@ -32,7 +35,7 @@ var popupError string
 
 func popupState() PopupState {
 	cfg := app.store.Get()
-	state := PopupState{Enabled: cfg.PopupEnabled, Rules: cfg.PopupRules, Error: popupError,
+	state := PopupState{Allow: append([]string{}, cfg.PopupAllow...), Enabled: cfg.PopupEnabled, Rules: cfg.PopupRules, Error: popupError,
 		Community: cfg.PopupCommunity, Checking: subscription.cancel != nil, UpdateError: subscription.failure}
 	if when := subscription.snapshot.Checked; !when.IsZero() {
 		state.Checked = when.Local().Format("01-02 15:04")
@@ -136,6 +139,9 @@ func (PopupService) Select(ctx context.Context, index int) (bool, error) {
 	if r.Path == "" {
 		return false, errors.New("请选择普通应用的独立弹窗。主窗口、系统窗口和标准对话框不支持拦截。")
 	}
+	if slices.ContainsFunc(app.store.Get().PopupAllow, func(path string) bool { return strings.EqualFold(path, r.Path) }) {
+		return false, errors.New("此程序在白名单中，请先移出白名单")
+	}
 	title := r.Title
 	if title == "" {
 		title = "无标题"
@@ -160,4 +166,26 @@ func (PopupService) Select(ctx context.Context, index int) (bool, error) {
 	}
 	management.CheckPopup(target.window)
 	return true, nil
+}
+
+func (PopupService) AddAllowed(ctx context.Context) (PopupState, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: mygo.CallerWindow(ctx), Title: "选择始终放行的程序 (.exe)", ButtonLabel: "加入白名单"})
+	if err != nil || len(paths) == 0 {
+		return PopupService{}.GetState(), err
+	}
+	path := filepath.Clean(paths[0])
+	if !filepath.IsAbs(path) || !strings.EqualFold(filepath.Ext(path), ".exe") {
+		return PopupState{}, errors.New("请选取程序的 .exe 文件")
+	}
+	return updatePopups(func(s *config.Settings) {
+		if !slices.ContainsFunc(s.PopupAllow, func(p string) bool { return strings.EqualFold(p, path) }) {
+			s.PopupAllow = append(s.PopupAllow, path)
+		}
+	})
+}
+
+func (PopupService) RemoveAllowed(path string) (PopupState, error) {
+	return updatePopups(func(s *config.Settings) {
+		s.PopupAllow = slices.DeleteFunc(s.PopupAllow, func(p string) bool { return strings.EqualFold(p, path) })
+	})
 }

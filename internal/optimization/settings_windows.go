@@ -15,6 +15,7 @@ import (
 )
 
 type Setting struct {
+	CanRestore    bool   `json:"canRestore,omitempty"`
 	ID            string `json:"id"`
 	Mode          string `json:"mode"`
 	Detail        string `json:"detail,omitempty"`
@@ -124,6 +125,7 @@ func snapshot(s store, build uint32, admin bool, now time.Time) State {
 	state := State{IsAdmin: admin}
 	for _, d := range settings {
 		item, _ := d.status(s, build, now)
+		item.CanRestore = available(s, machineBackup, d.id)
 		state.Items = append(state.Items, item)
 	}
 	return state
@@ -142,7 +144,7 @@ var ErrAdminRequired = errors.New("该操作需要管理员授权")
 func Change(id string, enabled bool) (State, error) {
 	mu.Lock()
 	defer mu.Unlock()
-	return change(machine{}, windows.RtlGetVersion().BuildNumber, sysutil.IsElevated(), id, enabled, time.Now())
+	return change(tracked{machine{}, id}, windows.RtlGetVersion().BuildNumber, sysutil.IsElevated(), id, enabled, time.Now())
 }
 
 func change(s store, build uint32, admin bool, id string, enabled bool, now time.Time) (State, error) {

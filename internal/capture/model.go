@@ -85,6 +85,16 @@ func (m *TranslationModel) Status(start bool) ModelProgress {
 	return m.current.progress
 }
 
+// Retry on explicit download when the previous cache was manually removed.
+func (m *TranslationModel) Prefetch() ModelProgress {
+	m.mu.Lock()
+	if m.current != nil && m.current.progress.State == "ready" {
+		m.current = nil
+	}
+	m.mu.Unlock()
+	return m.Status(true)
+}
+
 func (m *TranslationModel) Cancel() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -266,4 +276,33 @@ type progressWriter func(int)
 func (p progressWriter) Write(b []byte) (int, error) {
 	p(len(b))
 	return len(b), nil
+}
+
+// CachedModel reports sizes for the settings page without loading the model.
+// Translation still verifies every file against the pinned checksums.
+func CachedModel() ModelProgress {
+	state := ModelProgress{State: "idle"}
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return state
+	}
+	dir = filepath.Join(dir, "WinKit", "models", "opus-mt-en-zh", modelRevision)
+	for _, f := range modelFiles {
+		state.Total += f.size
+		path := filepath.Join(dir, f.name)
+		if info, err := os.Stat(path); err == nil && info.Size() == f.size {
+			state.Done += f.size
+			continue
+		}
+		if info, err := os.Stat(path + ".part"); err == nil && info.Size() <= f.size {
+			state.Done += info.Size()
+		}
+		state.State = "partial"
+	}
+	if state.State == "idle" {
+		state.State = "cached"
+	} else if state.Done == 0 {
+		state.State = "idle"
+	}
+	return state
 }

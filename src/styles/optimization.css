@@ -91,7 +91,7 @@
 }
 .ex-row + .ex-row { border-top: 1px solid var(--border); }
 .ex-search-value { margin-left: auto; margin-right: 4px; color: var(--text-secondary); font-size: 12px; }
-.ex-row .select { height: 29px; font-size: 12px; }
+.ex-row .select { height: var(--control-small); font-size: 12px; }
 .ex-row label:first-child { gap: 6px; }
 .ex-row label:first-child span { display: inline-flex; color: var(--text-tertiary); }
 .ex-row small { color: var(--text-secondary); font-size: 11.5px; text-align: right; }
@@ -194,3 +194,20 @@ body:has(.optimization-page) .toast { pointer-events: none; }
 .popup-page .manage-info label { cursor: pointer; }
 .popup-page .btn-icon svg { width: 16px; height: 16px; }
 .popup-page .btn-icon:hover { color: var(--danger); }
+
+.restore-original { color:var(--accent); padding-inline:8px; }
+.ex-row .restore-original {margin-left:auto;}
+.ex-row:has(.restore-original) > label:first-child {min-width:0}
+.popup-page .ex-row > small {color:var(--text-secondary);font-size:13px}
+@container (max-width:680px) {
+  .optimization-page .setting-row:has(.restore-original) .opt-status {display:none}
+}
+
+.manage-icon { display:grid; place-items:center; flex:none; width:30px; height:30px; border-radius:8px;color:var(--text-secondary);background:var(--bg-subtle-hover) }
+.manage-icon svg {width:17px;height:17px}
+.manage-icon img {width:24px;height:24px;object-fit:contain}
+.menu-option .manage-icon {width:25px;height:25px}
+.menu-option .manage-icon img {width:20px;height:20px}
+.manage-row:has(.manage-icon):hover {background:var(--bg-subtle-hover)}
+.manage-row {transition:background-color .14s}
+.manage-info p {color:var(--text-tertiary)}

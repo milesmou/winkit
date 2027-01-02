@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 )
@@ -27,6 +28,8 @@ const (
 
 // ResultItem is one row displayed in the Command Palette.
 type ResultItem struct {
+	Pinned   bool     `json:"pinned,omitempty"`
+	Recent   bool     `json:"recent,omitempty"`
 	ID       string   `json:"id"`
 	Kind     ItemKind `json:"kind"`
 	Title    string   `json:"title"`
@@ -39,6 +42,7 @@ type ResultItem struct {
 
 // Callbacks bridges palette actions to the rest of WinKit.
 type Callbacks struct {
+	Indexed          func()
 	HidePanel        func()
 	Capture          func()
 	OpenMainTab      func(tab string, search string)
@@ -105,6 +109,7 @@ type Engine struct {
 	appByID   map[string]mygo.InstalledApp
 	iconCache map[string]string // path -> data:image/png;base64,...
 	loading   bool
+	refreshed time.Time
 	cb        Callbacks
 }
 
@@ -118,9 +123,11 @@ func NewEngine(cb Callbacks) *Engine {
 }
 
 // RefreshApps reloads Windows Start Menu / UWP apps asynchronously.
-func (e *Engine) RefreshApps() {
+func (e *Engine) RefreshApps() { e.refresh(false) }
+func (e *Engine) EnsureApps()  { e.refresh(true) }
+func (e *Engine) refresh(cached bool) {
 	e.mu.Lock()
-	if e.loading {
+	if e.loading || (cached && time.Since(e.refreshed) < 2*time.Minute) {
 		e.mu.Unlock()
 		return
 	}
@@ -132,10 +139,14 @@ func (e *Engine) RefreshApps() {
 		// Build the next snapshot without blocking searches or launches.
 		index, byID := indexApps(apps)
 		e.mu.Lock()
-		defer e.mu.Unlock()
 		e.loading = false
 		if err == nil {
 			e.apps, e.appByID = index, byID
+			e.refreshed = time.Now()
+		}
+		e.mu.Unlock()
+		if err == nil && e.cb.Indexed != nil {
+			e.cb.Indexed()
 		}
 	}()
 }
@@ -231,9 +242,9 @@ func indexCommands(kmOn bool) []indexedCommand {
 		},
 		{
 			item: ResultItem{
-				ID: "winkit:capture", Kind: KindWinKit, Title: "截图与录屏", Subtitle: "框选、标注、长截图、英文翻译或录制 MP4 / GIF",
+				ID: "winkit:capture", Kind: KindWinKit, Title: "截图与录屏", Subtitle: "贴图、提取文字、长截图、翻译或录屏",
 				Badge: "WinKit", IconName: "capture", Payload: "action:capture",
-			}, text: "截图 录屏 截屏 长截图 翻译 文字识别 截图翻译 录制 视频录制 capture screenshot snip screen record gif mp4 ocr translate changjietu fanyi",
+			}, text: "截图 录屏 截屏 贴图 提取文字 长截图 翻译 文字识别 截图翻译 录制 视频录制 capture screenshot snip screen record gif mp4 ocr translate changjietu fanyi",
 		},
 		{item: ResultItem{
 			ID: "winkit:open-management", Kind: KindWinKit, Title: "打开系统管理",
@@ -263,14 +274,18 @@ func indexCommands(kmOn bool) []indexedCommand {
 		},
 		{
 			item: ResultItem{
-				ID:       "winkit:open-overview",
-				Kind:     KindWinKit,
-				Title:    "打开 WinKit 控制台",
-				Subtitle: "查看状态概览、修改热键与外观主题",
-				Badge:    "WinKit",
-				IconName: "home",
-				Payload:  "tab:overview:",
-			},
+				ID: "winkit:settings", Kind: KindWinKit, Title: "WinKit 设置", Subtitle: "外观、快捷键、配置与更新", Badge: "WinKit", IconName: "settings", Payload: "tab:settings:"},
+			text: "settings 快捷键 截图快捷键 主题 自启动 配置备份 应用更新",
+		},
+		{item: ResultItem{
+			ID:       "winkit:open-overview",
+			Kind:     KindWinKit,
+			Title:    "打开 WinKit 控制台",
+			Subtitle: "查看常用工具与运行状态",
+			Badge:    "WinKit",
+			IconName: "home",
+			Payload:  "tab:overview:",
+		},
 			text: "winkit home settings dashboard 主页 设置 控制台",
 		},
 	}
@@ -536,4 +551,44 @@ func matchScore(hay, q string) int {
 		rest = rest[i+len(string(r)):]
 	}
 	return 3
+}
+
+// Resolve saved IDs against the live index. Never launch a stored path directly.
+func (e *Engine) App(id string) (mygo.InstalledApp, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	app, ok := e.appByID[id]
+	return app, ok
+}
+
+func (e *Engine) QuickSearch(q string, pinned, recent []string) []ResultItem {
+	if strings.TrimSpace(q) != "" {
+		items := e.Search(q)
+		for i := range items {
+			if items[i].Kind == KindApp {
+				items[i].Pinned = slices.Contains(pinned, items[i].Payload)
+			}
+		}
+		return items
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	out := []ResultItem{}
+	seen := map[string]bool{}
+	for i, ids := range [][]string{pinned, recent} {
+		for _, id := range ids {
+			a, ok := e.appByID[id]
+			if !ok || seen[id] {
+				continue
+			}
+			seen[id] = true
+			out = append(out, ResultItem{ID: "app:" + id, Kind: KindApp, Title: a.Name, Subtitle: appSubtitle(a), Badge: "应用", IconKey: a.Path, IconName: "app", Payload: id, Pinned: i == 0, Recent: i == 1})
+		}
+	}
+	if len(out) == 0 {
+		for _, cmd := range commandsOff[1:6] {
+			out = append(out, cmd.item)
+		}
+	}
+	return out
 }

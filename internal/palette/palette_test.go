@@ -166,3 +166,19 @@ func TestCaptureCommand(t *testing.T) {
 		t.Fatal("capture did not run after hide")
 	}
 }
+
+func TestQuickSearch(t *testing.T) {
+	e := testEngine([]mygo.InstalledApp{{Name: "Demo", Path: "app.exe"}, {Name: "Other", ID: "other"}})
+	pin := []string{"other", "missing"}
+	recent := []string{"other", "app.exe", "missing"}
+	results := e.QuickSearch("", pin, recent)
+	if len(results) != 2 || !results[0].Pinned || !results[1].Recent || results[1].Title != "Demo" {
+		t.Fatal(results)
+	}
+	if results = e.QuickSearch("Other", pin, recent); len(results) == 0 || !results[0].Pinned {
+		t.Fatal(results)
+	}
+	if _, ok := e.App("not in index"); ok {
+		t.Fatal("unregistered application")
+	}
+}

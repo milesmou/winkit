@@ -43,6 +43,9 @@ type PopupRule struct {
 
 // Settings holds all persisted WinKit preferences.
 type Settings struct {
+	PinnedApps      []string        `json:"pinnedApps,omitempty"`
+	RecentApps      []string        `json:"recentApps,omitempty"`
+	PopupAllow      []string        `json:"popupAllow,omitempty"`
 	PopupCommunity  bool            `json:"popupCommunity"`
 	PopupEnabled    bool            `json:"popupEnabled"`
 	PopupRules      []PopupRule     `json:"popupRules"`
@@ -138,6 +141,9 @@ func (s *Store) Get() Settings {
 }
 
 func (settings Settings) clone() Settings {
+	settings.PinnedApps = append([]string(nil), settings.PinnedApps...)
+	settings.RecentApps = append([]string(nil), settings.RecentApps...)
+	settings.PopupAllow = append([]string(nil), settings.PopupAllow...)
 	settings.PopupRules = append([]PopupRule{}, settings.PopupRules...)
 	settings.KeyRemaps = append([]KeyRemap{}, settings.KeyRemaps...)
 	settings.ShortcutRemaps = append([]ShortcutRemap{}, settings.ShortcutRemaps...)

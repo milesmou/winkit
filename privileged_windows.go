@@ -36,7 +36,7 @@ var taskLock sync.Mutex
 
 func (t adminTask) valid() bool {
 	switch t.Action {
-	case "setting":
+	case "setting", "restoreSetting":
 		switch t.ID {
 		case "highlights", "widgets", "ceip", "updates", "uac":
 			return len(t.Cleanup.Items) == 0
@@ -100,6 +100,8 @@ func serveAdminTask(id string) {
 	}
 	var reply adminReply
 	switch task.Action {
+	case "restoreSetting":
+		err = optimization.Restore(task.ID)
 	case "setting":
 		_, err = optimization.Change(task.ID, task.Enabled)
 	case "menu", "startup":

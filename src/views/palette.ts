@@ -35,6 +35,13 @@ export function mountPalette(root: HTMLElement) {
   const input = root.querySelector<HTMLInputElement>("#pal-input")!;
   const listEl = root.querySelector<HTMLDivElement>("#pal-list")!;
 
+  const menu = document.createElement("div");
+  menu.className = "palette-menu";
+  menu.hidden = true;
+  menu.setAttribute("role","menu");
+  root.append(menu);
+  let menuRevision = 0;
+  const closeMenu = () => {menu.hidden = true; menuRevision++;};
   const heading = root.querySelector<HTMLElement>("#pal-heading")!;
   const hint = root.querySelector<HTMLElement>("#pal-hint")!;
   const tools = root.querySelectorAll<HTMLButtonElement>("[data-prefix]");
@@ -44,6 +51,7 @@ export function mountPalette(root: HTMLElement) {
       if (!item.iconKey) continue;
       const key = item.iconKey;
       if (iconCache.has(key)) continue;
+      if (iconCache.size >= 256) iconCache.clear();
       iconCache.set(key, ""); // mark in-flight
       PaletteService.getIcon(key)
         .then((uri) => {
@@ -98,6 +106,7 @@ export function mountPalette(root: HTMLElement) {
               ${titleHtml}
               ${subtitle ? `<div class="palette-sub">${escHtml(subtitle)}</div>` : ""}
             </div>
+            ${item.pinned ? `<span class="pal-tag">${icons.pin}已固定</span>` : item.recent ? `<span class="pal-tag">最近</span>` : ""}
             <span class="palette-action" aria-hidden="true">${action}
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4v8H4m4-4-4 4 4 4"/></svg>
             </span>
@@ -126,6 +135,7 @@ export function mountPalette(root: HTMLElement) {
   }
 
   async function runSearch(q: string) {
+    closeMenu();
     executeWhenReady = false;
     const tool = Array.from(tools).find(btn => q.startsWith(btn.dataset.prefix!));
     tools.forEach(btn => btn.setAttribute("aria-pressed", String(btn === tool)));
@@ -144,6 +154,8 @@ export function mountPalette(root: HTMLElement) {
       const items = await request;
       if (pendingSearch !== request) return;
       results = items || [];
+      if (!q.trim() && results.some(i=>i.pinned || i.recent)) heading.textContent = "固定与最近使用";
+      if (results.some(i=>i.kind==="app")) hint.textContent = "右键查看更多操作";
     } catch {
       if (pendingSearch !== request) return;
       results = [];
@@ -159,11 +171,56 @@ export function mountPalette(root: HTMLElement) {
     if (!item) return;
     try {
       await PaletteService.execute(item);
-    } catch {
-      // panel already hidden
-    }
+    } catch(e) { hint.textContent=String(e).replace(/^CallError: /,""); }
   }
 
+  async function appMenu(i:number,x:number,y:number) {
+    const item = results[i];
+    if (pendingSearch || item?.kind !== "app") return;
+    selectRow(i);
+    const actions = [[item.pinned?"unpin":"pin",item.pinned?"取消固定":"固定到顶部"]];
+    closeMenu();
+    const revision = menuRevision;
+    const target = await PaletteService.localTarget(item.payload).catch(()=>"");
+    if (revision !== menuRevision || item!==results[i]) return;
+    if (target) {
+      actions.push(["reveal","打开文件所在位置"],["copy","复制路径"]);
+      if (/\.exe$/i.test(target)) actions.push(["admin","以管理员身份运行"]);
+    }
+    if (item.recent) actions.push(["forget","移出最近使用"]);
+    menu.replaceChildren();
+    for (const [action,title] of actions) {
+      const b = document.createElement("button");
+      b.textContent = title!;
+      b.setAttribute("role","menuitem");
+      b.onclick = async () => {
+        closeMenu();
+        input.focus();
+        try {
+          await PaletteService.appAction(item.payload,action!);
+          if (action === "copy") hint.textContent = "已复制路径";
+          else if (action !== "admin" && action !== "reveal") await runSearch(input.value);
+        } catch(e) {hint.textContent=String(e).replace(/^CallError: /,"");}
+      };
+      menu.append(b);
+    }
+    menu.hidden = false;
+    menu.style.left = Math.min(x,innerWidth-menu.offsetWidth-10)+"px";
+    menu.style.top = Math.min(y,innerHeight-menu.offsetHeight-10)+"px";
+    menu.querySelector("button")?.focus();
+  }
+  listEl.oncontextmenu = e => {
+    e.preventDefault();
+    const row = (e.target as HTMLElement).closest<HTMLElement>(".palette-row");
+    if (row) appMenu(Number(row.dataset.idx),e.clientX,e.clientY);
+  };
+  window.addEventListener("pointerdown",e=>{if(!menu.contains(e.target as Node)) closeMenu();});
+  listEl.addEventListener("scroll",closeMenu);
+  window.addEventListener("blur",closeMenu);
+  events.paletteIndexed.on(async ()=>{
+    await pendingSearch?.catch(()=>{});
+    if (!pendingSearch && menu.hidden && document.hasFocus()) void runSearch(input.value);
+  });
   input.addEventListener("input", () => {
     void runSearch(input.value);
   });
@@ -181,11 +238,25 @@ export function mountPalette(root: HTMLElement) {
 
   listEl.addEventListener("mousemove", (e) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>(".palette-row");
-    if (!row) return;
+    if (!row || !menu.hidden) return;
     selectRow(Number(row.dataset.idx));
   });
 
   window.addEventListener("keydown", (e) => {
+    if (!menu.hidden) {
+      if (e.key==="Escape") { e.preventDefault();closeMenu();input.focus(); }
+      if (e.key==="ArrowDown" || e.key==="ArrowUp") {
+        e.preventDefault();
+        const buttons = Array.from(menu.querySelectorAll("button"));
+        buttons[(buttons.indexOf(document.activeElement as HTMLButtonElement)+(e.key==="ArrowDown"?1:-1)+buttons.length)%buttons.length]?.focus();
+      }
+      return;
+    }
+    if (e.key==="ContextMenu" || (e.shiftKey && e.key==="F10")) {
+      e.preventDefault();
+      appMenu(selected,innerWidth/2,listEl.children[selected]?.getBoundingClientRect().top ?? 90);
+      return;
+    }
     if (e.isComposing || e.keyCode === 229 || (e.target instanceof HTMLButtonElement && e.key !== "Escape")) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();

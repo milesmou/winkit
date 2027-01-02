@@ -190,3 +190,26 @@ func TestModelProtocolOnlyServesPreparedFiles(t *testing.T) {
 	check("other.json", 404)
 	check("../config.json", 404)
 }
+
+func TestCachedModelDoesNotStartDownload(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("LocalAppData", dir)
+	t.Setenv("XDG_CACHE_HOME", dir)
+	cache, err := os.UserCacheDir()
+	if err != nil || cache != dir {
+		t.Skip("cache directory not isolated")
+	}
+	if status := CachedModel(); status.State != "idle" || status.Done != 0 {
+		t.Fatal(status)
+	}
+	base := filepath.Join(dir, "WinKit", "models", "opus-mt-en-zh", modelRevision)
+	if err := os.MkdirAll(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "config.json.part"), []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if status := CachedModel(); status.State != "partial" || status.Done != 7 {
+		t.Fatal(status)
+	}
+}

@@ -1,6 +1,6 @@
 import { PopupService as api, events, type PopupState } from "../mygo";
 import { icons } from "../components/icons";
-import { escHtml as esc, toggle } from "../components/ui";
+import { confirmAction, escHtml as esc, toggle } from "../components/ui";
 import { showToast } from "../components/toast";
 
 export function mountPopups(root: HTMLElement, signal: AbortSignal) {
@@ -13,6 +13,7 @@ export function mountPopups(root: HTMLElement, signal: AbortSignal) {
 
   function draw(state: PopupState) {
     revision++;
+    const allow = state.allow ?? [];
     const active = state.enabled && !state.error && (state.community || state.rules.some(r => r.enabled));
     const hint = state.error || (active ? "WinKit 运行时自动关闭匹配的弹窗" :
       !state.rules.length && !state.community ? "开启社区规则或选取弹窗后自动生效" : state.enabled ? "没有已启用的规则" : "已暂停，保留所有规则");
@@ -39,14 +40,22 @@ export function mountPopups(root: HTMLElement, signal: AbortSignal) {
           ${toggle("popup-community", "PopKiller 社区规则", state.community)}
         </div>
       </div>
+      <h2>本地白名单<button class="btn btn-sm" id="allow-add">${icons.plus}添加程序</button></h2>
+      <div class="ex-card">
+        ${allow.length ? allow.map((path,i)=>`<div class="ex-row manage-row">
+          <div class="manage-info"><strong>${esc(path.split(/[\/]/).pop()!)}</strong><p title="${esc(path)}">${esc(path)}</p></div>
+          <button class="btn btn-sm" data-allow="${i}">移除</button></div>`).join("") :
+          `<div class="ex-row"><small>始终放行指定程序，优先于手动规则和社区规则。</small></div>`}
+      </div>
       <h2>手动规则<button id="pick-popup" class="btn btn-primary">${icons.plus}选取弹窗</button></h2>
       <div class="ex-card">
         ${state.rules.length ? state.rules.map((r, i) => {
           const name = esc(r.path.split(/[\\/]/).pop() ?? r.path);
           const title = esc(r.title || "无标题");
+          const allowed = allow.some(p=>p.toLowerCase()===r.path.toLowerCase());
           return `<div class="ex-row manage-row" data-rule="${i}">
             <div class="manage-info"><label for="popup-${i}" title="${title}">${title}</label>
-              <p title="${esc(r.path)} · ${esc(r.class)}">${name} · ${r.width} × ${r.height}</p>
+              <p title="${esc(r.path)} · ${esc(r.class)}">${allowed ? "白名单放行 · " : ""}${name} · ${r.width} × ${r.height}</p>
             </div>
             ${toggle("popup-" + i, "拦截 " + title, r.enabled)}
             <button class="btn btn-icon btn-subtle" aria-label="删除规则 ${title}" title="删除规则">${icons.trash}</button>
@@ -57,6 +66,13 @@ export function mountPopups(root: HTMLElement, signal: AbortSignal) {
         </div>`}
       </div>
     </section>`;
+    root.querySelector("#allow-add")!.addEventListener("click",()=>void run(()=>api.addAllowed()));
+    root.querySelectorAll<HTMLButtonElement>("[data-allow]").forEach(button=>{
+      const path=allow[Number(button.dataset.allow)]!;
+      button.onclick=async()=>{
+        if(await confirmAction(signal,"移出白名单？","移除后，手动规则和社区规则将重新匹配该程序。","移除")) void run(()=>api.removeAllowed(path));
+      };
+    });
     const master = root.querySelector<HTMLInputElement>("#popup-switch")!;
     master.onchange = () => {
       const enabled = master.checked;
@@ -79,8 +95,8 @@ export function mountPopups(root: HTMLElement, signal: AbortSignal) {
         field.checked = rule.enabled;
         void run(() => api.setRule(rule.id, enabled));
       };
-      row.querySelector("button")!.onclick = () => {
-        if (window.confirm("删除这条手动规则？")) void run(() => api.removeRule(rule.id));
+      row.querySelector("button")!.onclick = async () => {
+        if (await confirmAction(signal,"删除这条手动规则？","删除后仍会匹配已开启的社区规则。","删除",true)) void run(() => api.removeRule(rule.id));
       };
     });
   }

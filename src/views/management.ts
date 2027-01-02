@@ -1,4 +1,4 @@
-import { ManagementService as api, type Entry, type Owner } from "../mygo";
+import { PaletteService, ManagementService as api, type Entry, type Owner } from "../mygo";
 import { icons } from "../components/icons";
 import { escHtml as esc, pageHeading, selectField, toggle } from "../components/ui";
 import { mountPopups } from "./popups";
@@ -8,7 +8,7 @@ import { showToast } from "../components/toast";
 const sections = {
   menu: { name: "右键菜单", icon: icons.more, hint: "按位置显示或隐藏经典右键菜单选项。同一扩展在该位置提供的命令会一起切换。" },
   startup: { name: "开机启动项", icon: icons.power, hint: "管理登录时自动运行的程序。带盾牌的更改会影响所有用户。" },
-  popups: { name: "弹窗拦截", icon: icons.shield, hint: "手动规则优先于社区规则。所有窗口信息仅在本机匹配。" },
+  popups: { name: "弹窗拦截", icon: icons.shield, hint: "白名单优先，其次是手动规则。所有窗口信息仅在本机匹配。" },
   locks: { name: "文件占用", icon: icons.lock, hint: "查看占用文件的应用。请求关闭前，请先保存工作。" },
 };
 type Section = keyof typeof sections;
@@ -78,6 +78,31 @@ function mountManagement(root: HTMLElement, page: Section, signal: AbortSignal, 
   const unlockRow = root.querySelector<HTMLElement>(".unlock-menu");
   const unlock = root.querySelector<HTMLInputElement>("#unlock-menu");
   const location = root.querySelector<HTMLSelectElement>("#menu-location");
+  // Resolve only visible local files. Do not ask Explorer to open network
+  // locations found in startup command lines.
+  const iconsInView = new IntersectionObserver(entries=>{
+    for(const {target,isIntersecting} of entries){
+      if(!isIntersecting) continue;
+      iconsInView.unobserve(target);
+      const path = (target as HTMLElement).dataset.iconPath!;
+      void PaletteService.getIcon(path).then(uri=>{
+        if(!target.isConnected || !uri?.startsWith("data:image/")) return;
+        const image = new Image();
+        image.alt = "";
+        image.src = uri;
+        target.replaceChildren(image);
+      }).catch(()=>{});
+    }
+  });
+  const appIcon = (command:string,fallback=icons.app) => {
+    const path = command.trim().match(/^"?([a-z]:[\\/].*?\.(?:exe|lnk|dll|ico))(?=["\s,]|$)/i)?.[1];
+    return `<span class="manage-icon" ${path ? `data-icon-path="${esc(path)}"` : ""}>${fallback}</span>`;
+  };
+  function watchIcons(){
+    iconsInView.disconnect();
+    rows.querySelectorAll("[data-icon-path]").forEach(slot=>iconsInView.observe(slot));
+  }
+  signal.addEventListener("abort",()=>iconsInView.disconnect(),{once:true});
   let items: Entry[] = [];
   let path = "";
   let pending = false;
@@ -113,6 +138,7 @@ function mountManagement(root: HTMLElement, page: Section, signal: AbortSignal, 
         <h2>${area === "桌面" ? icons.monitor : area.includes("文件夹") ? icons.folder : icons.more}${esc(title)}${location.value && area !== location.value ? "<small>共享选项</small>" : ""}</h2>
         <div class="ex-card">${list.map(i => `
           <div class="ex-row manage-row menu-option">
+            ${appIcon(i.detail,i.menuType==="系统选项"?icons.settings:icons.app)}
             <div class="manage-info">
               <label for="item-${i.id}" title="${esc(i.detail)}">${esc(i.name)}</label>
             </div>
@@ -123,6 +149,7 @@ function mountManagement(root: HTMLElement, page: Section, signal: AbortSignal, 
         </section>`;
     });
     rows.innerHTML = groups.join("");
+    watchIcons();
     if (!rows.childElementCount) empty(query ? "没有匹配的菜单选项" : "未发现可管理的菜单选项");
   }
   if (location) {
@@ -135,21 +162,25 @@ function mountManagement(root: HTMLElement, page: Section, signal: AbortSignal, 
     if (menu) return drawMenu(query);
     rows.innerHTML = items.filter(i => [i.name, i.detail, i.scope].some(s => s.toLowerCase().includes(query)))
       .map(i => `<div class="ex-row manage-row">
+        ${appIcon(i.detail)}
         <div class="manage-info"><label for="item-${i.id}" title="${esc(i.name)}">${esc(i.name)}</label>
           <p title="${esc(i.detail)}">${esc(i.detail)}</p></div>
         <span class="manage-scope" title="${esc(i.scope)}">${esc(i.scope)}</span>
         <span class="manage-admin">${i.machine ? `<span title="更改将影响所有用户，需要管理员权限">${icons.shield}</span>` : ""}</span>
         ${toggle("item-" + i.id, esc(i.name), i.enabled)}
       </div>`).join("");
+    watchIcons();
     if (!rows.childElementCount) empty(query ? "没有匹配的项目" : "未发现可管理的启动项");
   }
   function drawOwners(list: Owner[]) {
     rows.innerHTML = list.map(o => `<div class="ex-row manage-row">
+      ${appIcon(o.image)}
       <div class="manage-info"><strong>${esc(o.name)} · PID ${o.pid}</strong>
         <p title="${esc(o.image)}">${esc(o.image)}</p></div>
       ${o.reason ? `<small>${esc(o.reason)}</small>` :
         `<button class="btn btn-sm" data-owner="${o.id}">请求关闭</button>`}
     </div>`).join("");
+    watchIcons();
     if (!list.length) empty("未检测到占用此文件的应用");
   }
   const initial = "选择文件或粘贴路径，查看哪些应用正在使用它";
@@ -254,7 +285,7 @@ function mountManagement(root: HTMLElement, page: Section, signal: AbortSignal, 
   };
 
   return {
-    dispose() {},
+    dispose() { iconsInView.disconnect(); },
     get busy() { return pending; },
     refresh: () => run(async () => {
       if (locks) { await Promise.all([syncUnlock(), check()]); return; }

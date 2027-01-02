@@ -116,9 +116,11 @@ export async function mountCapture(root: HTMLElement) {
       ${button("undo", "撤销 (Ctrl+Z)", svg("M9 5 3 11l6 6M3 11h11q7 0 7 8"))}
       <b></b>
       ${button("scroll", "向下滚动截图", svg("M6 8V3h12v5M6 16v5h12v-5M12 7v10m-4-4 4 4 4-4"), "长截图")}
+      ${button("ocr", "提取文字 (Ctrl+T)", svg("M3 8V3h5m8 0h5v5M3 16v5h5m8 0h5v-5M8 8h8m-4 0v9"), "提取")}
       ${button("translate", "识别英文并翻译", icons.globe, "翻译")}
       ${button("record", "录制 MP4 视频或 GIF 动图", svg("M3 6h12v12H3zM15 10l6-4v12l-6-4"), "录屏")}
       <b></b>
+      ${button("pin", "贴图 (Ctrl+P)", svg("M8 3h8m-7 0v6l-4 5h14l-4-5V3m-3 11v7"), "贴图")}
       ${button("save", "保存 PNG (Ctrl+S)", svg("M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"))}
       ${button("exit", "取消 (Esc)", icons.x)}
       ${button("copy", "复制 (Enter)", svg("m5 12 4 4 10-10"), "复制")}
@@ -133,6 +135,12 @@ export async function mountCapture(root: HTMLElement) {
       <small>首次使用自动下载约 120 MB 的模型。截图和文字仅在本机处理。</small>
       <div>${button("copy-original", "复制原文", "", "复制原文")}${button("copy-result", "复制译文", "", "复制译文")}${button("submit", "离线翻译", "", "离线翻译")}</div>
     </dialog>`;
+  const ocr = document.createElement("dialog");
+  ocr.className = "cap-translation cap-ocr";
+  ocr.innerHTML = `<div><strong>提取文字</strong><select aria-label="识别语言"><option value="auto">系统语言</option><option value="zh">中文</option><option value="en">英语</option></select></div>
+    <textarea rows="9" aria-label="识别结果" spellcheck="false"></textarea><small role="status"></small>
+    <div><button id="ocr-cancel">返回截图</button><button id="ocr-retry">重新识别</button><button id="ocr-copy">复制文字</button></div>`;
+  root.append(ocr);
   const el = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
   const btn = (id: string) => el<HTMLButtonElement>("#cap-" + id);
   const canvas = el<HTMLCanvasElement>("canvas"),
@@ -159,7 +167,7 @@ export async function mountCapture(root: HTMLElement) {
     errorTimer = 0;
   let color = 0;
   const colors = ["#ff414f", "#ffbc21", "#11c685", "#3686ff", "#ffffff", "#141821"];
-  const scale = devicePixelRatio;
+  let scale = devicePixelRatio;
   const full = () => ({ x: 0, y: 0, w: canvas.width, h: canvas.height });
   let last: Point | undefined;
   const pick = (p: Point) => windows.find(r => inside(r, p)) ?? monitors.find(m => inside(m, p)) ?? full();
@@ -230,6 +238,8 @@ export async function mountCapture(root: HTMLElement) {
     tips.style.top = topEdge + 24 + "px";
     alert.style.bottom = innerHeight - bottom + monitor.h * sy * 0.16 + "px";
     for (const panel of root.querySelectorAll<HTMLDialogElement>("dialog")) {
+      panel.style.maxWidth = Math.max(100,right-left-28)+"px";
+      panel.style.maxHeight = Math.max(100,bottom-topEdge-28)+"px";
       panel.style.left = (left + right) / 2 + "px";
       panel.style.top = (topEdge + bottom) / 2 + "px";
     }
@@ -289,7 +299,7 @@ export async function mountCapture(root: HTMLElement) {
       busy ||
       e.button !== 0 ||
       (e.target as Element).closest("button,.cap-bar,dialog,input") ||
-      dialog.open
+      dialog.open || ocr.open
     )
       return;
     if (!input.hidden) {
@@ -324,7 +334,7 @@ export async function mountCapture(root: HTMLElement) {
     layout();
   };
   root.onpointermove = (e) => {
-    if (controls.active || busy || dialog.open || !input.hidden) return;
+    if (controls.active || busy || dialog.open || ocr.open || !input.hidden) return;
     let p = pointer(e);
     last = p;
     if (!long && (drag || !selection)) current = monitors.find((m) => inside(m, p)) ?? current;
@@ -385,7 +395,7 @@ export async function mountCapture(root: HTMLElement) {
   };
   root.oncontextmenu = (e) => {
     e.preventDefault();
-    if (dialog.open || busy || controls.active) return;
+    if (dialog.open || ocr.open || busy || controls.active) return;
     if (selection && !long) { select(null); preview(pointer(e), e.shiftKey); }
     else void api.close();
   };
@@ -415,6 +425,11 @@ export async function mountCapture(root: HTMLElement) {
       });
   }
   btn("copy").onclick = () => output(false);
+  btn("pin").onclick = () => void task(async () => {
+    if (!selection) return;
+    await api.pin(crop());
+    await api.close();
+  });
   btn("save").onclick = () => output(true);
   btn("exit").onclick = () => void api.close();
   root.ondblclick = (e) => {
@@ -422,13 +437,43 @@ export async function mountCapture(root: HTMLElement) {
       !controls.active &&
       !tool &&
       !long &&
-      !dialog.open &&
+      !dialog.open && !ocr.open &&
       !(e.target as Element).closest("button,input,.cap-bar")
     )
       output(false);
   };
 
   mountTranslation(dialog, btn, () => crop(true));
+  const language = ocr.querySelector("select")!;
+  const text = ocr.querySelector("textarea")!;
+  const note = ocr.querySelector("small")!;
+  const copyText = el<HTMLButtonElement>("#ocr-copy");
+  let generation = 0;
+  async function extract() {
+    const job = ++generation;
+    copyText.disabled = text.readOnly = true;
+    text.value = "";
+    note.textContent = "正在本机识别…";
+    try {
+      const value = await api.extractText(crop(true), language.value);
+      if (job !== generation) return;
+      text.value = value;
+      note.textContent = "可直接修改识别结果，或切换语言重新识别。";
+      text.readOnly = copyText.disabled = false;
+      text.focus();
+    } catch (e) {
+      if (job === generation) note.textContent = String(e).replace(/^CallError: /, "");
+    }
+  }
+  btn("ocr").onclick = () => { ocr.showModal(); void extract(); };
+  ocr.onclose = () => { generation++; text.value = ""; };
+  el("#ocr-cancel").onclick = () => ocr.close();
+  el("#ocr-retry").onclick = language.onchange = () => void extract();
+  text.oninput = () => copyText.disabled = !text.value.trim();
+  copyText.onclick = async () => {
+    try { await api.copyText(text.value); ocr.close(); message("已复制文字"); }
+    catch (err) { note.textContent = String(err); }
+  };
 
   const controls = mountControls(root, {
     selection: () => selection,
@@ -442,9 +487,9 @@ export async function mountCapture(root: HTMLElement) {
       select(full());
     },
   });
-  window.onresize = layout;
+  window.onresize = () => { scale = devicePixelRatio; layout(); };
   window.onkeydown = (e) => {
-    if (dialog.open || busy) return;
+    if (dialog.open || ocr.open || busy) return;
     if (!input.hidden) {
       if (e.key === "Enter" || e.key === "Escape") {
         e.preventDefault();
@@ -466,6 +511,8 @@ export async function mountCapture(root: HTMLElement) {
     }
     if (!e.ctrlKey) return;
     e.preventDefault();
+    if (selection && e.key === "p") btn("pin").click();
+    if (selection && e.key === "t") btn("ocr").click();
     if (e.key === "s") output(true);
     if (e.key === "a" && !long) select(full());
     if (e.key === "z") btn("undo").click();

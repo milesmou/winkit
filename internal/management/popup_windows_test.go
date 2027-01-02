@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 	"time"
 	"unsafe"
@@ -66,7 +67,7 @@ func TestPopupShowEvent(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer popupUser.NewProc("DestroyWindow").Call(hwnd)
-		if err := os.WriteFile(file, nil, 0600); err != nil {
+		if err := os.WriteFile(file, []byte(strconv.FormatUint(uint64(hwnd), 10)), 0600); err != nil {
 			t.Fatal(err)
 		}
 		var msg [8]uintptr
@@ -96,20 +97,27 @@ func TestPopupShowEvent(t *testing.T) {
 				_ = cmd.Wait()
 			}
 		})
+		// Use the fixture's own handle: EnumWindows can temporarily omit
+		// a new off-screen window while desktop composition is updating.
 		for range 150 {
-			if _, err := os.Stat(path); err == nil {
-				break
+			if data, err := os.ReadFile(path); err == nil {
+				if handle, err := strconv.ParseUint(string(data), 10, 64); err == nil {
+					w := windows.HWND(handle)
+					if candidate, pid := inspectPopup(w); pid == uint32(cmd.Process.Pid) && candidate.Title == "WinKit Popup Fixture" {
+						return cmd, w
+					}
+				}
 			}
 			time.Sleep(20 * time.Millisecond)
-		}
-		for _, w := range processWindows(uint32(cmd.Process.Pid)) {
-			if PopupCandidate(w).Class == "Static" || PopupCandidate(w).Class == "STATIC" {
-				return cmd, w
-			}
 		}
 		t.Fatal("no matching child window")
 		return nil, 0
 	}
+	// Create the receiving thread's message queue before installing the
+	// out-of-context WinEvent hook, as in the application's message loop.
+	peek := popupUser.NewProc("PeekMessageW")
+	var queue [8]uintptr
+	peek.Call(uintptr(unsafe.Pointer(&queue[0])), 0, 0, 0, 0)
 	first, w := fixture()
 	rule := PopupCandidate(w)
 	if rule.Path == "" {
@@ -138,20 +146,26 @@ func TestPopupShowEvent(t *testing.T) {
 		t.Fatal("selected window", err)
 	}
 	next, w := fixture()
-	peek := popupUser.NewProc("PeekMessageW")
-	for range 160 {
-		var msg [8]uintptr
-		peek.Call(uintptr(unsafe.Pointer(&msg[0])), 0, 0, 0, 1)
-		if !windows.IsWindow(w) {
-			break
+	if actual := PopupCandidate(w); !SamePopup(actual, rule) {
+		t.Fatalf("fixture differs: %+v -> %+v", rule, actual)
+	}
+	// The handle can be reused by another process as soon as the fixture
+	// exits. Verify the fixture received WM_CLOSE, not the lifetime of a number.
+	done := make(chan error, 1)
+	go func() { done <- next.Wait() }()
+	tick := time.NewTicker(15 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal("recurring popup was not closed", err)
+			}
+			return
+		case <-tick.C:
+			var msg [8]uintptr
+			peek.Call(uintptr(unsafe.Pointer(&msg[0])), 0, 0, 0, 1)
 		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if windows.IsWindow(w) {
-		t.Fatal("recurring popup was not closed")
-	}
-	if err := next.Wait(); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -169,7 +183,15 @@ func TestManualPopupOverridesCommunity(t *testing.T) {
 	if !m.matches(candidate, 0) {
 		t.Fatal("manual block ignored")
 	}
+	m.allow = []string{"c:/MINIPAGE.exe"}
+	if m.matches(candidate, 0) {
+		t.Fatal("manual rule bypassed allow list")
+	}
 	m.rules = nil
+	if m.matches(candidate, 0) {
+		t.Fatal("community rule bypassed allow list")
+	}
+	m.allow = nil
 	m.community = nil
 	if m.matches(candidate, 0) {
 		t.Fatal("unexpected match while paused")

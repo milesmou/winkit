@@ -55,6 +55,7 @@ export function drawExplorer(root: HTMLElement, state: ExplorerState) {
       : toggle("ex-" + id, name, index === 1);
     return `<div class="ex-row" data-ex-option="${id}">
       <label for="ex-${id}">${name}${needsAdmin ? `<span title="需要管理员权限">${icons.shield}</span>` : ""}</label>
+      ${opt?.canRestore && !unavailable ? `<button class="btn btn-sm restore-original" data-restore="${id}" title="还原首次修改前的值">还原</button>` : ""}
       ${unavailable ? `<small>${escHtml(opt?.disabled || "无法读取")}</small>` : control}
     </div>`;
   }

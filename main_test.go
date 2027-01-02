@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"winkit/internal/community"
 	"winkit/internal/config"
 )
@@ -205,5 +206,66 @@ func TestPopupCommunitySchedule(t *testing.T) {
 	p.sync(cfg)
 	if ctx.Err() == nil || p.cancel != nil {
 		t.Fatal("download survived opt-out")
+	}
+}
+
+func TestPreferencesAndConflicts(t *testing.T) {
+	if checkShortcut("Alt+Ctrl+A", "Ctrl+Alt+A") == nil {
+		t.Fatal("ambiguous shortcuts")
+	}
+	s := config.NewStore(t.TempDir())
+	state, err := s.Update(func(c *config.Settings) {
+		c.PopupAllow = []string{"app.exe"}
+		c.PinnedApps = []string{"b"}
+		c.RecentApps = promote([]string{"a", "b", "c"}, "b", 2)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.PopupAllow[0] = "x"
+	state.PinnedApps[0] = "x"
+	state.RecentApps[0] = "x"
+	cfg := s.Get()
+	if cfg.PopupAllow[0] != "app.exe" || cfg.PinnedApps[0] != "b" || !slices.Equal(cfg.RecentApps, []string{"b", "a"}) {
+		t.Fatal(cfg)
+	}
+}
+
+func TestPinBounds(t *testing.T) {
+	area := mygo.Rectangle{X: -1440, Y: -160, Width: 1440, Height: 860}
+	for _, scale := range []float64{0.1, 1, 1.25, 1.5, 2.0, 5.0} {
+		r := pinBounds(area, mygo.Rectangle{X: -20, Y: 650, Width: 40, Height: 130}, 900, 650, 1/scale)
+		if r.X < area.X || r.Y < area.Y || r.X+r.Width > 0 || r.Y+r.Height > 700 || r.Height < 48 || r.Width < 116 {
+			t.Fatal(r)
+		}
+		if scale == 1.5 && (r.Width != 600 || r.Height != 433) {
+			t.Fatal(r)
+		}
+	}
+}
+
+func TestCleanRecordings(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"recording-123.mp4", "recording-461.gif", "recording-note.mp4", "demo.mp4", "recording-123.png", "recording-789.mp4"} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte{0}, 0600); err != nil {
+			t.Fatal(err)
+		}
+		old := time.Now().Add(-48 * time.Hour)
+		if name != "recording-789.mp4" {
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	cleanRecordings(dir, time.Now().Add(-24*time.Hour))
+	files, err := os.ReadDir(dir)
+	if err != nil || len(files) != 4 {
+		t.Fatal(err, files)
+	}
+	for _, file := range files {
+		if file.Name() == "recording-123.mp4" || file.Name() == "recording-461.gif" {
+			t.Fatal(file)
+		}
 	}
 }

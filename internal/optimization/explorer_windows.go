@@ -22,6 +22,7 @@ const (
 )
 
 type ExplorerOption struct {
+	CanRestore      bool   `json:"canRestore,omitempty"`
 	ID              string `json:"id"`
 	Value           int    `json:"value"`
 	Admin           bool   `json:"admin"`
@@ -163,6 +164,7 @@ func getExplorer(s desktop, build uint32, admin bool) ExplorerState {
 		if d.path == shellIcons && opt.Value != 1 {
 			continue
 		}
+		opt.CanRestore = available(s, userBackup, d.id)
 		state.Options = append(state.Options, opt)
 	}
 	return state
@@ -219,7 +221,7 @@ func ChangeExplorer(id string, index int) (ExplorerState, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	build, admin := windows.RtlGetVersion().BuildNumber, sysutil.IsElevated()
-	if err := changeExplorer(machine{}, build, admin, id, index); err != nil {
+	if err := changeExplorer(tracked{machine{}, id}, build, admin, id, index); err != nil {
 		if errors.Is(err, errSearchSettings) {
 			searchDenied = true
 			return getExplorer(machine{}, build, admin), nil
