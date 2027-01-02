@@ -5,12 +5,14 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"log"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -43,6 +45,7 @@ type OverviewState struct {
 	GoVersion             string            `json:"goVersion"`
 	IsAdmin               bool              `json:"isAdmin"`
 	OpenAtLogin           bool              `json:"openAtLogin"`
+	SilentAtLogin         bool              `json:"silentAtLogin"`
 	CaptureShortcut       string            `json:"captureShortcut"`
 	CaptureShortcutActive bool              `json:"captureShortcutActive"`
 	PaletteShortcut       string            `json:"paletteShortcut"`
@@ -69,6 +72,7 @@ var (
 	PaletteOpened  = mygo.NewEvent[bool]("palette:opened")
 	NavigateTab    = mygo.NewEvent[NavPayload]("nav:tab")
 	KeymapChanged  = mygo.NewEvent[keymap.Status]("keymap:changed")
+	LoginChanged   = mygo.NewEvent[bool]("login:changed")
 	UpdatesChanged = mygo.NewEvent[UpdatePreferences]("updates:changed")
 )
 
@@ -77,6 +81,7 @@ type winKitApp struct {
 	store             *config.Store
 	paletteEngine     *palette.Engine
 	keymapEngine      *keymap.Engine
+	startUpdates      func()
 	mainWin           *mygo.Window
 	panelWin          *mygo.Window
 	tray              *mygo.Tray
@@ -86,6 +91,8 @@ type winKitApp struct {
 	captureShortcutMu sync.Mutex
 	quitting          bool
 	restarting        atomic.Bool
+	scanMu            sync.Mutex
+	pendingScan       uninstaller.ScanResult
 	iconCache         sync.Map // path -> data URI
 }
 
@@ -118,6 +125,7 @@ func (AppService) GetOverview() OverviewState {
 		GoVersion:             runtime.Version(),
 		IsAdmin:               sysutil.IsElevated(),
 		OpenAtLogin:           mygo.App.OpenAtLogin(),
+		SilentAtLogin:         cfg.SilentAtLogin,
 		PaletteShortcut:       cfg.PaletteShortcut,
 		CaptureShortcut:       cfg.CaptureShortcut,
 		CaptureShortcutActive: captureActive,
@@ -220,6 +228,11 @@ func (AppService) SetOpenAtLogin(enabled bool) (OverviewState, error) {
 	return AppService{}.GetOverview(), err
 }
 
+func (AppService) SetSilentAtLogin(enabled bool) (OverviewState, error) {
+	_, err := app.store.Update(func(s *config.Settings) { s.SilentAtLogin = enabled })
+	return AppService{}.GetOverview(), err
+}
+
 // SetUninstallerPrefs updates uninstaller preference flags.
 func (AppService) SetUninstallerPrefs(showSystem bool, trashLeftovers bool) (OverviewState, error) {
 	_, err := app.store.Update(func(s *config.Settings) {
@@ -244,12 +257,8 @@ func (AppService) ShowMainWindow(tab string, search string) {
 	app.openMainWindow(tab, search)
 }
 
-// RelaunchAsAdmin restarts WinKit with Administrator privileges via UAC.
-func (AppService) RelaunchAsAdmin() error {
-	return relaunchAsAdmin("")
-}
-
-func relaunchAsAdmin(page string) error {
+// Manual, persistent elevation is available only from the tray.
+func relaunchAsAdmin() error {
 	if sysutil.IsElevated() {
 		return nil
 	}
@@ -258,7 +267,7 @@ func relaunchAsAdmin(page string) error {
 	}
 	// Keep the current session usable until Windows accepts the UAC prompt.
 	// The normal quit handler stops the keyboard hook.
-	if err := sysutil.RelaunchAsAdmin(page); err != nil {
+	if err := sysutil.RelaunchAsAdmin(""); err != nil {
 		app.restarting.Store(false)
 		return err
 	}
@@ -279,7 +288,14 @@ func (OptimizationService) GetState() optimization.State {
 }
 
 func (OptimizationService) SetEnabled(id string, enabled bool) (optimization.State, error) {
-	return optimization.Change(id, enabled)
+	state, err := optimization.Change(id, enabled)
+	if !errors.Is(err, optimization.ErrAdminRequired) {
+		return state, err
+	}
+	if _, err = runAdminTask(adminTask{Action: "setting", ID: id, Enabled: enabled}); err != nil {
+		return state, err
+	}
+	return optimization.Read(), nil
 }
 
 func (OptimizationService) GetExplorer() optimization.ExplorerState {
@@ -287,7 +303,14 @@ func (OptimizationService) GetExplorer() optimization.ExplorerState {
 }
 
 func (OptimizationService) SetExplorer(id string, index int) (optimization.ExplorerState, error) {
-	return optimization.ChangeExplorer(id, index)
+	state, err := optimization.ChangeExplorer(id, index)
+	if !errors.Is(err, optimization.ErrAdminRequired) {
+		return state, err
+	}
+	if _, err = runAdminTask(adminTask{Action: "restoreIcon", ID: id}); err != nil {
+		return state, err
+	}
+	return optimization.ReadExplorer(), nil
 }
 
 func (OptimizationService) ExplorerAction(id string) error {
@@ -322,13 +345,6 @@ func (OptimizationService) OpenSmartAppControl() error {
 		return mygo.Shell.OpenExternal("ms-settings:windowsdefender")
 	}
 	return nil
-}
-
-func (OptimizationService) RelaunchAsAdmin(explorer bool) error {
-	if explorer {
-		return relaunchAsAdmin("explorer")
-	}
-	return relaunchAsAdmin("optimization")
 }
 
 // PaletteService powers the floating Command Palette panel.
@@ -561,22 +577,52 @@ func (UninstallerService) GetAppIcon(iconPath string) string {
 
 // Uninstall runs an application's uninstaller and automatically scans for leftovers afterwards.
 func (UninstallerService) Uninstall(entry uninstaller.AppEntry, quiet bool) (uninstaller.ScanResult, error) {
+	entry, err := uninstaller.LookupApp(entry.Kind, entry.ID)
+	if err != nil {
+		return uninstaller.ScanResult{}, err
+	}
 	if err := uninstaller.RunUninstall(entry, quiet); err != nil {
 		return uninstaller.ScanResult{}, err
 	}
-	return uninstaller.ScanLeftovers(entry), nil
+	scan := uninstaller.ScanLeftovers(entry)
+	app.scanMu.Lock()
+	app.pendingScan = scan
+	app.scanMu.Unlock()
+	return scan, nil
 }
 
-// CleanLeftovers removes selected residual items safely (Recycle Bin + .reg backup).
-func (UninstallerService) CleanLeftovers(req uninstaller.CleanRequest) uninstaller.CleanResult {
-	backupDir := filepath.Join(app.store.Dir(), "backups")
-	return uninstaller.CleanLeftovers(req, backupDir)
+// The WebView selects IDs only. Resolve paths and sizes from the actual scan.
+func (UninstallerService) CleanLeftovers(ids []string, recycle bool) (uninstaller.CleanResult, error) {
+	app.scanMu.Lock()
+	defer app.scanMu.Unlock()
+	req, err := uninstaller.Selection(app.pendingScan, ids, recycle)
+	if err != nil {
+		return uninstaller.CleanResult{}, err
+	}
+	result, err := cleanSelected(req)
+	if err == nil {
+		app.pendingScan = uninstaller.ScanResult{}
+	}
+	return result, err
 }
 
 // ForceRemove only removes the listing. The program may still be installed.
 func (UninstallerService) ForceRemove(entry uninstaller.AppEntry) error {
-	_, err := uninstaller.ForceRemoveRegistryEntry(entry, filepath.Join(app.store.Dir(), "backups"))
-	return err
+	current, err := uninstaller.LookupApp(uninstaller.KindWin32, entry.ID)
+	if err != nil {
+		return err
+	}
+	result, err := cleanSelected(uninstaller.CleanRequest{
+		AppName: current.Name,
+		Items:   []uninstaller.LeftoverItem{{Kind: uninstaller.LeftoverRegistry, Path: current.RegistryPath, RegistryView: current.RegistryView, Selected: true}},
+	})
+	if err != nil {
+		return err
+	}
+	if len(result.Errors) > 0 {
+		return errors.New(result.Errors[0].Error)
+	}
+	return nil
 }
 
 // OpenInstallDir opens the app's install location in File Explorer.
@@ -672,17 +718,41 @@ func (a *winKitApp) ready(relaunched bool) {
 		a.panelWin.Hide()
 	})
 
-	// Create Main Win11 Fluent Console Window (Win11 Mica + Hidden Title Bar with native Win11 window buttons)
-	mainURL := "/"
-	if relaunched && sysutil.ReopensOptimization(os.Args[1:]) {
-		mainURL = "/?tab=optimization"
-		if sysutil.ReopensExplorer(os.Args[1:]) {
-			mainURL += "&section=explorer"
+	registerStartupShortcut(cfg.PaletteShortcut, a.registerPaletteShortcut)
+	if err := a.bindCaptureShortcut(cfg.CaptureShortcut, mygo.GlobalShortcut); err != nil {
+		log.Printf("截图快捷键注册失败: %v", err)
+	}
+	a.setupTray()
+	// Avoid creating a main WebView or update popup at login. If tray
+	// creation fails, leave an accessible window instead.
+	if !silentLaunch(mygo.App.WasOpenedAtLogin(), cfg.SilentAtLogin, relaunched, a.tray != nil) {
+		tab, search := "", ""
+		if relaunched && sysutil.ReopensOptimization(os.Args[1:]) {
+			tab = "optimization"
 		}
+		a.createMainWindow(tab, search, relaunched && sysutil.ReopensExplorer(os.Args[1:]))
+	}
+}
+
+func silentLaunch(login, silent, relaunched, tray bool) bool {
+	return login && silent && !relaunched && tray
+}
+
+func (a *winKitApp) createMainWindow(tab, search string, explorer bool) {
+	a.startUpdates()
+	mainURL := "/"
+	if tab != "" {
+		query := url.Values{"tab": {tab}}
+		if search != "" {
+			query.Set("search", search)
+		}
+		if explorer {
+			query.Set("section", "explorer")
+		}
+		mainURL += "?" + query.Encode()
 	}
 	a.mainWin = mygo.NewWindow(mygo.WindowOptions{
 		Title:           "WinKit",
-		Hidden:          !relaunched && mygo.App.WasOpenedAtLogin(),
 		TitleBarStyle:   mygo.TitleBarHidden,
 		TitleBarHeight:  42,
 		Transparent:     true,
@@ -704,19 +774,11 @@ func (a *winKitApp) ready(relaunched bool) {
 		a.mainWin.Hide()
 	})
 
-	registerStartupShortcut(cfg.PaletteShortcut, a.registerPaletteShortcut)
-	if err := a.bindCaptureShortcut(cfg.CaptureShortcut, mygo.GlobalShortcut); err != nil {
-		log.Printf("截图快捷键注册失败: %v", err)
-	}
-	a.setupTray()
 	updater.OnChange(func() {
 		if !a.quitting && !a.mainWin.IsDestroyed() {
 			_ = UpdatesChanged.Emit(a.mainWin, updatePreferences())
 		}
 	})
-	if relaunched {
-		a.openMainWindow("", "")
-	}
 }
 
 // A conflict should not replace the saved preference on the next launch.
@@ -787,17 +849,23 @@ func (a *winKitApp) hidePalette() {
 }
 
 func (a *winKitApp) openMainWindow(tab string, search string) {
-	if a.mainWin == nil {
-		return
-	}
-	if a.mainWin.IsMinimized() {
-		a.mainWin.Restore()
-	}
-	a.mainWin.Show()
-	a.mainWin.Focus()
-	if tab != "" {
-		_ = NavigateTab.Emit(a.mainWin, NavPayload{Tab: tab, Search: search})
-	}
+	mygo.RunOnMain(func() {
+		if a.quitting {
+			return
+		}
+		if a.mainWin == nil {
+			a.createMainWindow(tab, search, false)
+			return
+		}
+		if a.mainWin.IsMinimized() {
+			a.mainWin.Restore()
+		}
+		a.mainWin.Show()
+		a.mainWin.Focus()
+		if tab != "" {
+			_ = NavigateTab.Emit(a.mainWin, NavPayload{Tab: tab, Search: search})
+		}
+	})
 }
 
 func (a *winKitApp) setupTray() {
@@ -872,7 +940,12 @@ func (a *winKitApp) syncTrayMenu() {
 			Type:    mygo.MenuItemCheckbox,
 			Checked: mygo.App.OpenAtLogin(),
 			Click: func(it *mygo.MenuItem, _ *mygo.Window) {
-				_ = mygo.App.SetOpenAtLogin(it.Checked)
+				if err := mygo.App.SetOpenAtLogin(it.Checked); err != nil {
+					it.Checked = !it.Checked
+				}
+				if a.mainWin != nil {
+					_ = LoginChanged.Emit(a.mainWin, mygo.App.OpenAtLogin())
+				}
 			},
 		},
 	}
@@ -880,11 +953,14 @@ func (a *winKitApp) syncTrayMenu() {
 		items = append(items, &mygo.MenuItem{
 			Label: "以管理员身份重启",
 			Click: func(*mygo.MenuItem, *mygo.Window) {
-				go func() { _ = AppService{}.RelaunchAsAdmin() }()
+				go func() { _ = relaunchAsAdmin() }()
 			},
 		})
 	}
-	items = append(items, mygo.Separator(), updater.MenuItem(), &mygo.MenuItem{Label: "退出 WinKit", Role: mygo.RoleQuit})
+	items = append(items, mygo.Separator(), &mygo.MenuItem{
+		Label: "检查更新…",
+		Click: func(*mygo.MenuItem, *mygo.Window) { AppService{}.CheckForUpdates() },
+	}, &mygo.MenuItem{Label: "退出 WinKit", Role: mygo.RoleQuit})
 
 	a.trayMenu = mygo.NewMenu(items)
 	a.tray.SetMenu(a.trayMenu)
@@ -983,6 +1059,8 @@ func distToSegment(px, py, x1, y1, x2, y2 float64) float64 {
 	return math.Hypot(px-(x1+t*dx), py-(y1+t*dy))
 }
 
+const loginMarker = "--winkit-login"
+
 func claimInstance(args []string) (primary, relaunched bool) {
 	if os.Getenv("MYGO_GENERATE") != "" {
 		return true, false
@@ -996,13 +1074,29 @@ func claimInstance(args []string) (primary, relaunched bool) {
 }
 
 func main() {
+	if len(os.Args) > 1 && strings.HasPrefix(os.Args[1], sysutil.TaskFlag) {
+		if len(os.Args) == 2 && sysutil.IsElevated() {
+			serveAdminTask(strings.TrimPrefix(os.Args[1], sysutil.TaskFlag))
+		}
+		return
+	}
 	mygo.App.SetName("WinKit")
-	mygo.Use(updater.New(updater.Options{
+	plugin := updater.New(updater.Options{
 		Language: "zh-Hans",
 		Strings: map[string]updater.Strings{
 			"zh-Hans": {CheckError: "无法获取 WinKit 更新清单，请检查 GitHub 连接或稍后重试。"},
 		},
-	}))
+	})
+	// Register the WebView service before App.Run. Start the plugin's background
+	// timer only when a user opens the main window or explicitly checks updates.
+	setup := plugin.Setup
+	plugin.Setup = nil
+	mygo.Use(plugin)
+	app.startUpdates = sync.OnceFunc(func() {
+		if err := setup(); err != nil {
+			panic(err)
+		}
+	})
 	mygo.Bind(AppService{})
 	if err := mygo.Protocol.HandleFunc("winkitclip", serveRecording); err != nil {
 		log.Fatal(err)
@@ -1016,13 +1110,27 @@ func main() {
 	mygo.Bind(UninstallerService{})
 	mygo.Bind(OptimizationService{})
 
+	// Initialize the store and tray before any queued second-instance callbacks.
+	var relaunched bool
+	mygo.App.WhenReady(func() { app.ready(relaunched) })
+
+	// MyGo strips its login flag before main. Preserve the launch reason in
+	// the copy of os.Args forwarded by the single-instance lock.
+	originalArgs := os.Args
+	if mygo.App.WasOpenedAtLogin() {
+		os.Args = append(os.Args, loginMarker)
+	}
 	primary, relaunched := claimInstance(os.Args[1:])
+	os.Args = originalArgs
 	if !primary {
 		return
 	}
 
 	mygo.App.OnWindowAllClosed(func() {}) // Stay alive in Windows system tray
-	mygo.App.OnSecondInstance(func([]string, string) {
+	mygo.App.OnSecondInstance(func(args []string, _ string) {
+		if len(args) > 0 && args[len(args)-1] == loginMarker && app.store.Get().SilentAtLogin {
+			return
+		}
 		app.openMainWindow("", "")
 	})
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
@@ -1032,7 +1140,6 @@ func main() {
 		app.quitting = false
 		app.restarting.Store(false)
 	})
-	mygo.App.WhenReady(func() { app.ready(relaunched) })
 
 	defer captureCleanup.Wait()
 	if err := mygo.App.Run(); err != nil {

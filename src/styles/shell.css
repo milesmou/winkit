@@ -191,6 +191,8 @@
 #edit-capture-key svg { color: var(--text-secondary); }
 .capture-control, .hotkey-options, .update-control { display: flex; align-items: center; gap: 6px; }
 .capture-control, .update-control { flex: none; }
+.silent-login:not([hidden]) { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; color: var(--text-secondary); }
+.silent-login input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 #update-mode { min-width: 168px; }
 #retry-capture-key { color: var(--accent); }
 .capture-hotkey-dialog.modal-card { max-width: 466px; }

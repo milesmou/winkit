@@ -47,12 +47,6 @@ export interface CleanError {
   error: string;
 }
 
-export interface CleanRequest {
-  appName: string;
-  items: LeftoverItem[];
-  useRecycleBin: boolean;
-}
-
 export interface CleanResult {
   removedCount: number;
   freedBytes: number;
@@ -133,6 +127,7 @@ export interface OverviewState {
   goVersion: string;
   isAdmin: boolean;
   openAtLogin: boolean;
+  silentAtLogin: boolean;
   captureShortcut: string;
   captureShortcutActive: boolean;
   paletteShortcut: string;
@@ -222,10 +217,9 @@ export const AppService = {
   openDataDir: bind<[], void>("AppService.OpenDataDir", () => []),
   /** OpenPalette displays the floating Command Palette panel. */
   openPalette: bind<[], void>("AppService.OpenPalette", () => []),
-  /** RelaunchAsAdmin restarts WinKit with Administrator privileges via UAC. */
-  relaunchAsAdmin: bind<[], void>("AppService.RelaunchAsAdmin", () => []),
   /** SetOpenAtLogin enables or disables starting WinKit when Windows signs in. */
   setOpenAtLogin: bind<[boolean], OverviewState>("AppService.SetOpenAtLogin", (enabled: boolean) => [enabled]),
+  setSilentAtLogin: bind<[boolean], OverviewState>("AppService.SetSilentAtLogin", (enabled: boolean) => [enabled]),
   /** SetTheme switches between "system", "light", and "dark". */
   setTheme: bind<[string], OverviewState>("AppService.SetTheme", (theme: string) => [theme]),
   /** SetUninstallerPrefs updates uninstaller preference flags. */
@@ -306,8 +300,8 @@ export const KeymapService = {
 
 /** UninstallerService powers the Geek Uninstaller-style Deep Uninstaller module. */
 export const UninstallerService = {
-  /** CleanLeftovers removes selected residual items safely (Recycle Bin + .reg backup). */
-  cleanLeftovers: bind<[CleanRequest], CleanResult>("UninstallerService.CleanLeftovers", (req: CleanRequest) => [req]),
+  /** The WebView selects IDs only. Resolve paths and sizes from the actual scan. */
+  cleanLeftovers: bind<[string[], boolean], CleanResult>("UninstallerService.CleanLeftovers", (ids: string[], recycle: boolean) => [ids, recycle]),
   /** ForceRemove only removes the listing. The program may still be installed. */
   forceRemove: bind<[AppEntry], void>("UninstallerService.ForceRemove", (entry: AppEntry) => [entry]),
   /** GetAppIcon extracts and caches an application's icon as a PNG data URI. */
@@ -335,7 +329,6 @@ export const OptimizationService = {
   openUpdates: bind<[], void>("OptimizationService.OpenUpdates", () => []),
   openWidgetPolicy: bind<[], void>("OptimizationService.OpenWidgetPolicy", () => []),
   openWidgetStore: bind<[], void>("OptimizationService.OpenWidgetStore", () => []),
-  relaunchAsAdmin: bind<[boolean], void>("OptimizationService.RelaunchAsAdmin", (explorer: boolean) => [explorer]),
   setEnabled: bind<[string, boolean], State>("OptimizationService.SetEnabled", (id: string, enabled: boolean) => [id, enabled]),
   setExplorer: bind<[string, number], ExplorerState>("OptimizationService.SetExplorer", (id: string, index: number) => [id, index]),
 } as const;
@@ -347,5 +340,6 @@ export const events = {
   paletteOpened: event<boolean>("palette:opened"),
   navTab: event<NavPayload>("nav:tab"),
   keymapChanged: event<Status>("keymap:changed"),
+  loginChanged: event<boolean>("login:changed"),
   updatesChanged: event<UpdatePreferences>("updates:changed"),
 } as const;

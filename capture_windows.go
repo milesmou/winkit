@@ -84,7 +84,7 @@ func startCapture(fromMain bool) {
 		var restore bool
 		mygo.RunOnMain(func() {
 			app.hidePalette()
-			restore = fromMain && app.mainWin.IsVisible()
+			restore = fromMain && app.mainWin != nil && app.mainWin.IsVisible()
 			if restore {
 				app.mainWin.Hide()
 			}

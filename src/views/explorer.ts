@@ -80,10 +80,6 @@ export function drawExplorer(root: HTMLElement, state: ExplorerState) {
       </section>
     </div>
   </div>`;
-  for (const opt of state.options) {
-    const field = root.querySelector<HTMLInputElement | HTMLSelectElement>("#ex-" + opt.id);
-    if (field) field.disabled = opt.admin && !state.isAdmin;
-  }
 }
 
 export async function runExplorerAction(button: HTMLButtonElement) {

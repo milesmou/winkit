@@ -193,7 +193,7 @@ func changeExplorer(s desktop, build uint32, admin bool, id string, index int) e
 			return errors.New("没有可恢复的 WinKit 图标设置")
 		}
 		if before.Admin && !admin {
-			return errors.New("该选项需要管理员权限")
+			return ErrAdminRequired
 		}
 		if before.Value == index {
 			return nil

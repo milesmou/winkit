@@ -14,6 +14,7 @@ type UpdatePreferences struct {
 }
 
 func updatePreferences() UpdatePreferences {
+	app.startUpdates()
 	p := UpdatePreferences{Mode: "manual", Available: updater.AvailableVersion()}
 	if updater.AutomaticChecks() {
 		p.Mode = "check"
@@ -28,10 +29,12 @@ func updatePreferences() UpdatePreferences {
 }
 
 func (AppService) CheckForUpdates() {
+	app.startUpdates()
 	updater.CheckForUpdates()
 }
 
 func (AppService) SetUpdateMode(mode string) (UpdatePreferences, error) {
+	app.startUpdates()
 	switch mode {
 	case "manual", "check", "install":
 		updater.SetAutomaticDownloads(mode == "install")

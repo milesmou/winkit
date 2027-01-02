@@ -32,6 +32,7 @@ type ShortcutRemap struct {
 
 // Settings holds all persisted WinKit preferences.
 type Settings struct {
+	SilentAtLogin   bool            `json:"silentAtLogin"`
 	CaptureShortcut string          `json:"captureShortcut"`
 	PaletteShortcut string          `json:"paletteShortcut"`
 	Theme           string          `json:"theme"` // "system" | "light" | "dark"
@@ -45,6 +46,7 @@ type Settings struct {
 // DefaultSettings returns sane initial settings.
 func DefaultSettings() Settings {
 	return Settings{
+		SilentAtLogin:   true,
 		PaletteShortcut: DefaultPaletteShortcut,
 		CaptureShortcut: DefaultCaptureShortcut,
 		Theme:           "system",

@@ -53,7 +53,6 @@ function confirmChange(id: string, name: string, enabled: boolean, signal: Abort
 export async function renderOptimization(container: HTMLElement, signal: AbortSignal) {
   container.innerHTML = `<div class="page-scroll optimization-page">
     ${pageHeading("优化设置", `
-      <button class="btn" id="opt-admin" hidden>${icons.shield}以管理员身份重启</button>
       <button class="btn" id="opt-refresh">${icons.refresh}刷新</button>`, "正在读取系统设置…")}
     <div class="opt-tabs">
       <div class="segmented" role="group" aria-label="设置分类">
@@ -64,7 +63,6 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
     </div>
     <div id="opt-groups"></div>
   </div>`;
-  const admin = container.querySelector<HTMLButtonElement>("#opt-admin")!;
   const refresh = container.querySelector<HTMLButtonElement>("#opt-refresh")!;
   const description = container.querySelector(".page-subtitle")!;
   const content = container.querySelector<HTMLElement>("#opt-groups")!;
@@ -76,10 +74,9 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
   let widgetDenied = false;
 
   function draw(state: State) {
-    admin.hidden = state.isAdmin;
     description.textContent = state.isAdmin
       ? "更改对本机所有用户生效，部分设置需重新登录后生效。"
-      : "当前为只读模式。以管理员身份重启后可修改本机设置。";
+      : "更改系统设置时会请求管理员授权，无需重启 WinKit。";
     const byId = new Map(state.items.map(item => [item.id, item]));
     content.innerHTML = groups.map(group => `
       <h2 class="section-title">${group.title}</h2>
@@ -100,18 +97,20 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
         </div>`;
       }).join("")}</div>`).join("");
     content.querySelectorAll<HTMLInputElement>("input").forEach(input => {
-      input.disabled = !state.isAdmin;
       input.onchange = async () => {
         const id = input.id.slice(4);
         const enabled = input.checked;
         input.checked = !enabled;
-        if (busy || !state.isAdmin) return;
+        if (busy) return;
         const name = input.getAttribute("aria-label")!;
         busy = true;
         try {
           if (!await confirmChange(id, name, enabled, signal) || signal.aborted) return;
           content.inert = true;
-          const next = await OptimizationService.setEnabled(id, enabled);
+          const status = input.closest(".setting-row")!.querySelector<HTMLElement>(".opt-status")!;
+          const previous = status.textContent;
+          status.textContent = state.isAdmin ? "正在应用…" : "等待授权…";
+          const next = await OptimizationService.setEnabled(id, enabled).finally(() => { status.textContent = previous; });
           if (signal.aborted) return;
           if (id === "widgets") widgetDenied = false;
           draw(next);
@@ -124,7 +123,7 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
           }
         } catch (err) {
           if (signal.aborted) return;
-          if (id === "widgets") {
+          if (id === "widgets" && String(err).includes("组策略")) {
             widgetDenied = true;
             draw(state);
           }
@@ -148,10 +147,9 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
 
   function renderDesktop(state: ExplorerState) {
     explorerState = state;
-    const needsAdmin = !state.isAdmin && state.options.some(o => o.admin);
-    admin.hidden = !needsAdmin;
+    const needsAdmin = !state.isAdmin && state.options.some(o => o.admin && !o.disabled);
     description.textContent = needsAdmin
-      ? "以管理员身份重启后，可恢复此前隐藏的图标标识。"
+      ? "恢复带盾牌的旧版图标设置时会请求管理员授权。"
       : "更改自动保存，部分设置需重启资源管理器后生效。";
     drawExplorer(content, state);
   }
@@ -196,7 +194,6 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
     if (busy || explorer === (btn.dataset.optPage === "explorer")) return;
     explorer = btn.dataset.optPage === "explorer";
     restart.hidden = !explorer;
-    admin.hidden = true;
     container.querySelector(".page-scroll")!.scrollTop = 0;
     tabs.forEach(tab => {
       tab.classList.toggle("active", tab === btn);
@@ -227,15 +224,6 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
     }
   }
 
-  admin.onclick = async () => {
-    admin.disabled = true;
-    try {
-      await OptimizationService.relaunchAsAdmin(explorer);
-    } catch (err) {
-      showToast(String(err), "error");
-      admin.disabled = false;
-    }
-  };
   refresh.onclick = load;
   window.addEventListener("focus", load, { signal });
   if (new URLSearchParams(location.search).get("section") === "explorer") {

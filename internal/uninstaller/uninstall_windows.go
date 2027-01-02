@@ -10,40 +10,19 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
-	"unsafe"
+	"winkit/internal/sysutil"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
 var (
-	shell32DLL         = windows.NewLazySystemDLL("shell32.dll")
-	procShellExecuteEx = shell32DLL.NewProc("ShellExecuteExW")
-	msiInstallFlagRe   = regexp.MustCompile(`(?i)(msiexec(?:\.exe)?\s+)/i(\s|\{)`)
+	msiInstallFlagRe = regexp.MustCompile(`(?i)(msiexec(?:\.exe)?\s+)/i(\s|\{)`)
 )
 
 const (
-	seeMaskNoCloseProcess = 0x00000040
-	errElevationRequired  = syscall.Errno(740)
+	errElevationRequired = syscall.Errno(740)
 )
-
-type shellExecuteInfoW struct {
-	cbSize         uint32
-	fMask          uint32
-	hwnd           uintptr
-	lpVerb         *uint16
-	lpFile         *uint16
-	lpParameters   *uint16
-	lpDirectory    *uint16
-	nShow          int32
-	hInstApp       uintptr
-	lpIDList       uintptr
-	lpClass        *uint16
-	hkeyClass      uintptr
-	dwHotKey       uint32
-	hIconOrMonitor uintptr
-	hProcess       windows.Handle
-}
 
 // RunUninstall executes the application's uninstaller and waits for it to finish.
 func RunUninstall(app AppEntry, quiet bool) error {
@@ -83,7 +62,7 @@ func RunUninstall(app AppEntry, quiet bool) error {
 
 	// If elevation is required (740) or executable needs shell verb, run via ShellExecuteExW("runas") and wait.
 	if errors.Is(err, errElevationRequired) {
-		err = shellExecuteAndWait("runas", exePath, args)
+		err = shellExecuteAndWait(exePath, args)
 	}
 	if err == nil {
 		return confirmRemoval(app)
@@ -114,44 +93,17 @@ func confirmRemoval(app AppEntry) error {
 	return errors.New("卸载条目仍存在，可能已取消或尚未完成，已跳过残留扫描")
 }
 
-func shellExecuteAndWait(verb, file, params string) error {
-	verbPtr, err := syscall.UTF16PtrFromString(verb)
+func shellExecuteAndWait(file, params string) error {
+	process, err := sysutil.StartElevated(file, params, windows.SW_SHOWNORMAL)
 	if err != nil {
 		return err
 	}
-	filePtr, err := syscall.UTF16PtrFromString(file)
-	if err != nil {
-		return err
-	}
-	var paramsPtr *uint16
-	if params != "" {
-		paramsPtr, err = syscall.UTF16PtrFromString(params)
-		if err != nil {
-			return err
-		}
-	}
-
-	sei := shellExecuteInfoW{
-		cbSize:       uint32(unsafe.Sizeof(shellExecuteInfoW{})),
-		fMask:        seeMaskNoCloseProcess,
-		lpVerb:       verbPtr,
-		lpFile:       filePtr,
-		lpParameters: paramsPtr,
-		nShow:        windows.SW_SHOWNORMAL,
-	}
-	ret, _, callErr := procShellExecuteEx.Call(uintptr(unsafe.Pointer(&sei)))
-	if ret == 0 {
-		return fmt.Errorf("启动提权卸载失败: %v", callErr)
-	}
-	if sei.hProcess == 0 {
-		return errors.New("无法确认卸载程序是否已完成")
-	}
-	defer windows.CloseHandle(sei.hProcess)
-	if result, err := windows.WaitForSingleObject(sei.hProcess, windows.INFINITE); err != nil || result != windows.WAIT_OBJECT_0 {
+	defer windows.CloseHandle(process)
+	if result, err := windows.WaitForSingleObject(process, windows.INFINITE); err != nil || result != windows.WAIT_OBJECT_0 {
 		return errors.New("等待卸载程序退出失败")
 	}
 	var code uint32
-	if err := windows.GetExitCodeProcess(sei.hProcess, &code); err != nil {
+	if err := windows.GetExitCodeProcess(process, &code); err != nil {
 		return err
 	}
 	if code == 1602 {

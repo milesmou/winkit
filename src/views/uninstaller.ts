@@ -120,7 +120,7 @@ export async function renderUninstaller(container: HTMLElement, signal: AbortSig
           ${
             cleanResult.errors?.length > 0
               ? `<div style="margin-top:10px;font-size:12.5px;color:var(--danger);">
-                  <strong>以下 ${cleanResult.errors.length} 项未能移除（可能需要管理员权限或文件被占用）：</strong>
+                  <strong>以下 ${cleanResult.errors.length} 项未能移除：</strong>
                   <ul style="margin:6px 0 0 18px;">
                     ${cleanResult.errors
                       .map((e) => `<li><code>${escHtml(e.path)}</code> — ${escHtml(e.error)}</li>`)
@@ -141,7 +141,7 @@ export async function renderUninstaller(container: HTMLElement, signal: AbortSig
         bodyHtml = `
           <div class="infobar infobar-info" style="margin-bottom:12px;">
             <div>
-              发现 <b>${items.length}</b> 项疑似残留（约 <b>${formatBytes(scan.totalBytes)}</b>）。请核对后再清理。注册表项将自动导出 <code>.reg</code> 备份。
+              发现 <b>${items.length}</b> 项疑似残留（约 <b>${formatBytes(scan.totalBytes)}</b>）。请核对后再清理。注册表项将先备份。清理受保护的项目时会请求管理员授权。
             </div>
             <div style="display:flex;gap:6px;">
               <button class="btn btn-sm" id="m-sel-all">全选</button>
@@ -234,17 +234,15 @@ export async function renderUninstaller(container: HTMLElement, signal: AbortSig
         controls.forEach(el => el.disabled = true);
         syncSelection();
         try {
-          cleanResult = await UninstallerService.cleanLeftovers({
-            appName: scan.appName,
-            items,
-            useRecycleBin,
-          });
+          cleanResult = await UninstallerService.cleanLeftovers(
+            items.filter(item => item.selected).map(item => item.id), useRecycleBin,
+          );
           drawModal();
           backdrop.querySelector<HTMLButtonElement>("#m-done")?.focus();
         } catch (err) {
           const error = backdrop.querySelector<HTMLElement>(".form-error")!;
           error.hidden = false;
-          error.textContent = String(err);
+          error.textContent = String(err).replace(/^CallError: /, "");
           error.scrollIntoView({ block: "nearest" });
           controls.forEach(el => el.disabled = false);
         } finally {

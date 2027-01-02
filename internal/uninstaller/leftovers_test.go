@@ -51,3 +51,42 @@ func TestNormalizeAndMatch(t *testing.T) {
 		t.Errorf("splitCommandLine = (%q, %q)", exe, args)
 	}
 }
+
+func TestBoundSelections(t *testing.T) {
+	item := LeftoverItem{ID: "scan1:reg:1", Path: `HKLM\SOFTWARE\SampleTool`, RegistryView: "64", Kind: LeftoverRegistry, Selected: true}
+	scan := ScanResult{Items: []LeftoverItem{item}, AppName: "SampleTool"}
+	for _, ids := range [][]string{nil, {"scan2:reg:1"}, {item.ID, item.ID}, {item.Path}} {
+		if _, err := Selection(scan, ids, false); err == nil {
+			t.Fatal(ids)
+		}
+	}
+	req, err := Selection(scan, []string{item.ID}, false)
+	if err != nil || !ValidMachineCleanup(req) {
+		t.Fatal("valid selection", err)
+	}
+	for _, path := range []string{`HKLM\SOFTWARE`, `HKLM\SOFTWARE\Microsoft\SampleTool`, `HKLM\SOFTWARE\NotTheApp`, `HKLM\SYSTEM\SampleTool`, `HKCU\SOFTWARE\SampleTool`, `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`} {
+		req.Items[0].Path = path
+		if ValidMachineCleanup(req) {
+			t.Error(path)
+		}
+	}
+	req.Items[0].Kind = LeftoverDir
+	for _, path := range []string{`C:\Windows\SampleTool`, `C:\Program Files\..\SampleTool`, `D:\Folder\AnotherTool`, `\\server\share\SampleTool`} {
+		req.Items[0].Path = path
+		if ValidMachineCleanup(req) {
+			t.Error(path)
+		}
+	}
+}
+
+func TestLocalCleanupSkipsElevation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "WinKitSampleItem")
+	if err := os.WriteFile(path, []byte("ok"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	req := CleanRequest{AppName: "Sample", Items: []LeftoverItem{{Path: path, Kind: LeftoverFile, Selected: true}}}
+	result, err := CleanLeftovers(req, t.TempDir(), func(CleanRequest) (CleanResult, error) { t.Fatal("unexpected prompt"); return CleanResult{}, nil })
+	if err != nil || result.RemovedCount != 1 || len(result.Errors) != 0 {
+		t.Fatal(result, err)
+	}
+}

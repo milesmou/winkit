@@ -36,7 +36,7 @@ export async function renderOverview(
 
   const permission = state.isAdmin
     ? `<span class="permission">${icons.shield}管理员权限</span>`
-    : `<button id="btn-relaunch-admin" class="btn" title="当前为标准权限。管理高权限窗口的键盘映射或清理系统目录可能需要管理员权限。">${icons.shield}以管理员身份重启</button>`;
+    : "";
   const shortcuts = new Set(["Alt+Space", "Alt+Shift+Space", "Ctrl+Alt+Space", "Alt+Q", "Ctrl+Shift+P", state.paletteShortcut]);
   const shortcutSelect = selectField("sel-hotkey-preset", "命令面板快捷键",
     [...shortcuts].map(key => `<option>${escHtml(key)}</option>`).join(""));
@@ -87,7 +87,11 @@ export async function renderOverview(
         ${setting(icons.capture, "截图快捷键", '<span id="capture-key-state" role="status"></span>', captureControl)}
         ${setting(icons.keyboard, "全局键盘映射", "应用已启用的单键和组合键规则", toggle("chk-keymap", "全局键盘映射", false))}
         ${setting(icons.palette, "外观主题", "选择 WinKit 的显示模式", appearance)}
-        ${setting(icons.power, "开机自启动", "登录 Windows 后自动运行并驻留托盘", toggle("chk-login", "开机自启动", false))}
+        ${setting(icons.power, "开机自启动", '<span id="login-description"></span>', `
+          <label class="silent-login" hidden>
+            <input id="chk-silent-login" type="checkbox">静默启动
+          </label>
+          ${toggle("chk-login", "开机自启动", false)}`)}
         ${setting(icons.refresh, "应用更新", '<span id="update-status" role="status"></span>', updateControl)}
       </div>
     </div>`;
@@ -95,6 +99,7 @@ export async function renderOverview(
   const find = <T extends HTMLElement = HTMLElement>(selector: string) => container.querySelector<T>(selector)!;
   const shortcut = find<HTMLSelectElement>("#sel-hotkey-preset");
   const login = find<HTMLInputElement>("#chk-login");
+  const silent = find<HTMLInputElement>("#chk-silent-login");
   const keymap = find<HTMLInputElement>("#chk-keymap");
   const mode = find<HTMLSelectElement>("#update-mode");
   const check = find<HTMLButtonElement>("#check-updates");
@@ -123,11 +128,21 @@ export async function renderOverview(
     check.classList.toggle("btn-subtle", !prefs.available);
   }
 
+  function syncLogin(enabled: boolean) {
+    state.openAtLogin = enabled;
+    login.checked = enabled;
+    silent.checked = state.silentAtLogin;
+    find(".silent-login").hidden = !enabled;
+    find("#login-description").textContent = enabled && state.silentAtLogin
+      ? "登录后仅驻留托盘，仍可使用快捷键"
+      : "登录 Windows 后自动打开 WinKit";
+  }
+
   function syncSettings() {
     syncChrome(state);
     syncUpdates(state.updates);
     syncKeymap(state.keymapStatus);
-    login.checked = state.openAtLogin;
+    syncLogin(state.openAtLogin);
     shortcut.value = state.paletteShortcut;
     const captureKey = state.captureShortcut;
     find("#edit-capture-key span").textContent = captureKey;
@@ -147,6 +162,7 @@ export async function renderOverview(
     });
   }
 
+  signal.addEventListener("abort", events.loginChanged.on(syncLogin), { once: true });
   const off = events.keymapChanged.on(syncKeymap);
   signal.addEventListener("abort", off, { once: true });
   signal.addEventListener("abort", events.updatesChanged.on(syncUpdates), { once: true });
@@ -179,6 +195,7 @@ export async function renderOverview(
   });
   find("#retry-capture-key").onclick = () => save(() => AppService.updateCaptureShortcut(state.captureShortcut));
   shortcut.onchange = () => save(() => AppService.updatePaletteShortcut(shortcut.value));
+  silent.onchange = () => save(() => AppService.setSilentAtLogin(silent.checked));
   login.onchange = () => save(() => AppService.setOpenAtLogin(login.checked));
   check.onclick = () => void AppService.checkForUpdates().catch(err => showToast(String(err), "error"));
   mode.onchange = () => save(async () => {
@@ -195,18 +212,4 @@ export async function renderOverview(
   find("#card-keymap").onclick = () => navigate("keymap");
   find("#card-uninstaller").onclick = () => navigate("uninstaller");
   find("#btn-launch-palette").onclick = () => void AppService.openPalette().catch(err => showToast(String(err), "error"));
-  const restart = container.querySelector<HTMLButtonElement>("#btn-relaunch-admin");
-  restart?.addEventListener("click", async () => {
-    const label = restart.innerHTML;
-    restart.disabled = true;
-    restart.textContent = "正在请求管理员权限…";
-    try {
-      await AppService.relaunchAsAdmin();
-      restart.textContent = "正在重启…";
-    } catch (err) {
-      restart.disabled = false;
-      restart.innerHTML = label;
-      showToast(String(err), "error");
-    }
-  });
 }

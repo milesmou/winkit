@@ -137,6 +137,8 @@ func Read() State {
 	return snapshot(machine{}, windows.RtlGetVersion().BuildNumber, sysutil.IsElevated(), time.Now())
 }
 
+var ErrAdminRequired = errors.New("该操作需要管理员授权")
+
 func Change(id string, enabled bool) (State, error) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -144,9 +146,6 @@ func Change(id string, enabled bool) (State, error) {
 }
 
 func change(s store, build uint32, admin bool, id string, enabled bool, now time.Time) (State, error) {
-	if !admin {
-		return State{}, fmt.Errorf("请以管理员身份重启 WinKit 后再修改")
-	}
 	for _, d := range settings {
 		if d.id != id {
 			continue
@@ -162,6 +161,9 @@ func change(s store, build uint32, admin bool, id string, enabled bool, now time
 			return State{}, fmt.Errorf("当前系统无法修改此设置")
 		}
 		if (current.Mode == "on") != enabled {
+			if !admin {
+				return State{}, ErrAdminRequired
+			}
 			var err error
 			switch id {
 			case "updates":

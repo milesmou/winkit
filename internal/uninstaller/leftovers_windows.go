@@ -3,6 +3,7 @@
 package uninstaller
 
 import (
+	"crypto/rand"
 	"fmt"
 	"io/fs"
 	"os"
@@ -11,9 +12,8 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
-	"time"
 
-	"github.com/egoist/mygo"
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -47,10 +47,11 @@ func ScanLeftovers(app AppEntry) ScanResult {
 	appToken := normalizeAppName(app.Name)
 	pubToken := normalizeAppName(app.Publisher)
 	seenPaths := map[string]bool{}
+	scanID := rand.Text()
 	idx := 0
 	nextID := func(prefix string) string {
 		idx++
-		return fmt.Sprintf("%s:%d", prefix, idx)
+		return fmt.Sprintf("%s:%s:%d", scanID, prefix, idx)
 	}
 
 	addFS := func(path string, reason string) {
@@ -224,96 +225,6 @@ func ScanLeftovers(app AppEntry) ScanResult {
 	return res
 }
 
-// CleanLeftovers safely deletes selected residual items.
-// Registry keys are exported to .reg backups before deletion; files default to Recycle Bin.
-func CleanLeftovers(req CleanRequest, backupBaseDir string) CleanResult {
-	result := CleanResult{
-		Errors: []CleanError{},
-	}
-
-	var regItems []LeftoverItem
-	var fsItems []LeftoverItem
-	for _, it := range req.Items {
-		if !it.Selected {
-			continue
-		}
-		if it.Kind == LeftoverRegistry {
-			regItems = append(regItems, it)
-		} else {
-			fsItems = append(fsItems, it)
-		}
-	}
-
-	// Export registry backups first
-	if len(regItems) > 0 && backupBaseDir != "" {
-		safeName := nonAlnumRe.ReplaceAllString(strings.ToLower(req.AppName), "_")
-		safeName = strings.Trim(safeName, "_")
-		if safeName == "" {
-			safeName = "app"
-		}
-		bDir := filepath.Join(backupBaseDir, fmt.Sprintf("%s_%s", safeName, time.Now().Format("20060102_150405")))
-		if err := os.MkdirAll(bDir, 0o755); err == nil {
-			result.BackupDir = bDir
-			for i, it := range regItems {
-				outFile := filepath.Join(bDir, fmt.Sprintf("backup_%02d.reg", i+1))
-				_ = exportRegistryKey(it.Path, outFile)
-			}
-		}
-	}
-
-	// Remove registry keys
-	for _, it := range regItems {
-		if err := deleteRegistryTree(it.Path, it.RegistryView); err != nil {
-			result.Errors = append(result.Errors, CleanError{Path: it.Path, Error: err.Error()})
-			continue
-		}
-		result.RemovedCount++
-	}
-
-	// Remove files & folders
-	for _, it := range fsItems {
-		if !isSafePathToDelete(it.Path) {
-			result.Errors = append(result.Errors, CleanError{Path: it.Path, Error: "受保护的系统路径，已拒绝删除"})
-			continue
-		}
-		var err error
-		if req.UseRecycleBin {
-			err = mygo.Shell.TrashItem(it.Path)
-		} else {
-			err = os.RemoveAll(it.Path)
-		}
-		if err != nil {
-			result.Errors = append(result.Errors, CleanError{Path: it.Path, Error: err.Error()})
-			continue
-		}
-		result.RemovedCount++
-		result.FreedBytes += it.SizeBytes
-	}
-
-	return result
-}
-
-// ForceRemoveRegistryEntry backs up and removes a broken Uninstall registry key.
-func ForceRemoveRegistryEntry(app AppEntry, backupBaseDir string) (string, error) {
-	if app.RegistryPath == "" {
-		return "", fmt.Errorf("该应用没有关联的 Win32 注册表项")
-	}
-	res := CleanLeftovers(CleanRequest{
-		AppName: app.Name,
-		Items: []LeftoverItem{{
-			ID:           "force:reg",
-			Kind:         LeftoverRegistry,
-			Path:         app.RegistryPath,
-			RegistryView: app.RegistryView,
-			Selected:     true,
-		}},
-	}, backupBaseDir)
-	if len(res.Errors) > 0 {
-		return res.BackupDir, fmt.Errorf("%s", res.Errors[0].Error)
-	}
-	return res.BackupDir, nil
-}
-
 func normalizeAppName(name string) string {
 	s := strings.TrimSpace(name)
 	for {
@@ -462,7 +373,11 @@ func regKeyExists(fullPath, view string) bool {
 }
 
 func exportRegistryKey(fullPath, outFile string) error {
-	cmd := exec.Command("reg.exe", "export", fullPath, outFile, "/y")
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(filepath.Join(system, "reg.exe"), "export", fullPath, outFile, "/y")
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return cmd.Run()
 }

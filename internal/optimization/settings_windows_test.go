@@ -309,3 +309,30 @@ func TestLegacyExplorerIconsAreRestoreOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestElevationOnlyForActualMachineChanges(t *testing.T) {
+	s := &testStore{values: map[string]any{shellIcons + "/29": overlayFile}}
+	for _, id := range []string{"highlights", "widgets", "ceip", "updates", "uac"} {
+		on := s.item(id).Mode == "on"
+		if _, err := change(s, 26300, false, id, on, now); err != nil {
+			t.Fatal("unchanged", id, err)
+		}
+		if _, err := change(s, 26300, false, id, !on, now); !errors.Is(err, ErrAdminRequired) {
+			t.Fatal(id, err)
+		}
+	}
+	for _, id := range []string{"smart", "unknown"} {
+		if _, err := change(s, 26300, false, id, true, now); err == nil || errors.Is(err, ErrAdminRequired) {
+			t.Fatal(id, err)
+		}
+	}
+	if err := changeExplorer(s, 26300, false, "arrow", 0); !errors.Is(err, ErrAdminRequired) {
+		t.Fatal(err)
+	}
+	if s.writes != 0 {
+		t.Fatal("mutated settings before consent")
+	}
+	if err := changeExplorer(s, 26300, false, "extensions", 1); err != nil || s.writes != 1 {
+		t.Fatal("user setting", err)
+	}
+}

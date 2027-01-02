@@ -94,8 +94,10 @@ function mountMainShell(root: HTMLElement) {
   events.updatesChanged.on(syncUpdateBadge);
   events.navTab.on(({ tab, search }) => switchTab(tab, search));
   events.keymapChanged.on(status => { kmBadge.hidden = !status.enabled; });
-  if (new URLSearchParams(location.search).get("tab") === "optimization") {
-    switchTab("optimization");
+  const params = new URLSearchParams(location.search);
+  const initial = params.get("tab");
+  if (initial && initial !== "overview") {
+    switchTab(initial, params.get("search") ?? "");
     void AppService.getOverview().then(syncChrome).catch(err => showToast(String(err), "error"));
   } else {
     switchTab("overview");

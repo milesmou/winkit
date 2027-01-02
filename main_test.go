@@ -93,3 +93,39 @@ func TestCaptureShortcut(t *testing.T) {
 		t.Fatal("failed save should leave previous binding and preferences intact")
 	}
 }
+
+func TestSilentLogin(t *testing.T) {
+	for _, tc := range []struct {
+		login, silent, relaunched, tray, want bool
+	}{
+		{true, true, false, true, true},
+		{false, true, false, true, false},
+		{true, false, false, true, false},
+		{true, true, true, true, false},
+		{true, true, false, false, false},
+	} {
+		if got := silentLaunch(tc.login, tc.silent, tc.relaunched, tc.tray); got != tc.want {
+			t.Errorf("silentLaunch for %+v = %v", tc, got)
+		}
+	}
+}
+
+func TestSilentLoginPreference(t *testing.T) {
+	dir := t.TempDir()
+	if !config.NewStore(dir).Get().SilentAtLogin {
+		t.Fatal("new installations should start silently at login")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"theme":"dark"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store := config.NewStore(dir)
+	if cfg := store.Get(); !cfg.SilentAtLogin || cfg.Theme != "dark" {
+		t.Fatalf("legacy settings lost defaults or saved theme: %+v", cfg)
+	}
+	if _, err := store.Update(func(cfg *config.Settings) { cfg.SilentAtLogin = false }); err != nil {
+		t.Fatal(err)
+	}
+	if config.NewStore(dir).Get().SilentAtLogin {
+		t.Fatal("explicit opt-out was lost on reload")
+	}
+}
