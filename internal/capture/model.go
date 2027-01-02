@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -14,10 +15,20 @@ import (
 	"time"
 )
 
-// Only fixed, versioned model assets are requested. No OCR data enters the downloader.
+// Only fixed, versioned translation assets are requested. No OCR data enters the downloader.
 const modelRevision = "046f55aec303cdee3e0318604406d4df20f1e8ea"
 const mirrorRevision = "563922a09e0e294a0f5785bffdaa758732da3714"
 const downloadIdleTimeout = 20 * time.Second
+
+// Match the ONNX loader bundled by translate.worker.ts. Keep the model revision
+// independent so engine upgrades can reuse the six existing model files.
+const engineVersion = "1.22.0-dev.20250409-89f8206ba4"
+const engineName = "ort-wasm-simd-threaded.wasm"
+
+var engineSources = [2]modelSource{
+	{"翻译引擎 · npmmirror", "https://registry.npmmirror.com/onnxruntime-web/" + engineVersion + "/files/dist/", ""},
+	{"翻译引擎 · jsDelivr", "https://cdn.jsdelivr.net/npm/onnxruntime-web@" + engineVersion + "/dist/", ""},
+}
 
 type modelSource struct {
 	name, base, suffix string
@@ -43,6 +54,7 @@ var modelFiles = []modelFile{
 	{"tokenizer.json", 6380952, "d0c7da27056e8f42adce9e76d8e792e5daa64e15f5acd2e7aabf0121877dd4c1"},
 	{"onnx/encoder_model_quantized.onnx", 52899742, "d3b7912bf6a9bd27e4c074c2df91d4ff3d5b4bc5f7f6c8d7cc9c805c98fbafee"},
 	{"onnx/decoder_model_merged_quantized.onnx", 60212804, "023be4f841f4c47cd65fffcbaa81c0d99d7f7e0138f7ba0e03fa220a4e688aff"},
+	{engineName, 11133407, "f061472c6e77d6d50d079aacdc0ff9b63fee287ddd2cbf46cf62438d3891de2b"},
 }
 
 type ModelProgress struct {
@@ -111,13 +123,17 @@ func (m *TranslationModel) prepare(ctx context.Context, j *modelJob) {
 	dir, err := os.UserCacheDir()
 	if err == nil {
 		dir = filepath.Join(dir, "WinKit", "models", "opus-mt-en-zh", modelRevision)
-		sources := modelSources
+		models, engine := modelSources, engineSources
 		var completed int64
 		for _, f := range modelFiles {
 			if err = ctx.Err(); err != nil {
 				break
 			}
-			err = f.ensureFromSources(ctx, dir, &sources, func(source string, n int64) {
+			sources := &models
+			if f.name == engineName {
+				sources = &engine
+			}
+			err = f.ensureFromSources(ctx, dir, sources, func(source string, n int64) {
 				m.mu.Lock()
 				j.progress.State = "downloading"
 				j.progress.Source = source
@@ -134,12 +150,12 @@ func (m *TranslationModel) prepare(ctx context.Context, j *modelJob) {
 	defer m.mu.Unlock()
 	if err != nil {
 		j.progress.State = "error"
-		j.progress.Error = "模型下载失败，请检查网络后重试。已下载的部分会保留。"
+		j.progress.Error = "离线翻译资源下载失败，请检查网络后重试。已下载的部分会保留。"
 		var pathErr *os.PathError
 		if errors.As(err, &pathErr) {
-			j.progress.Error = "无法读写模型缓存，请检查磁盘空间和目录权限。"
+			j.progress.Error = "无法读写离线翻译缓存，请检查磁盘空间和目录权限。"
 		} else if errors.Is(err, errModelIntegrity) {
-			j.progress.Error = "模型文件校验失败，请重试下载。"
+			j.progress.Error = "离线翻译文件校验失败，请重试下载。"
 		}
 		return
 	}
@@ -158,12 +174,37 @@ func (m *TranslationModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/opus-mt-en-zh/"+f.name {
 				w.Header().Set("Access-Control-Allow-Origin", "*")
 				w.Header().Set("Cache-Control", "no-store")
-				http.ServeFile(w, r, filepath.Join(j.dir, f.name))
+				path := filepath.Join(j.dir, f.name)
+				if f.name == engineName {
+					f.serveEngine(w, r, path)
+					return
+				}
+				http.ServeFile(w, r, path)
 				return
 			}
 		}
 	}
 	http.NotFound(w, r)
+}
+
+// The engine is executable. Serve the exact bytes we verify, even if the
+// cached file was replaced after the initial download check.
+func (f modelFile) serveEngine(w http.ResponseWriter, r *http.Request, path string) {
+	file, err := os.Open(path)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer file.Close()
+	var data bytes.Buffer
+	data.Grow(int(f.size) + 1)
+	n, err := io.Copy(&data, io.LimitReader(file, f.size+1))
+	if err != nil || n != f.size || fmt.Sprintf("%x", sha256.Sum256(data.Bytes())) != f.digest {
+		http.Error(w, "invalid translation engine", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/wasm")
+	http.ServeContent(w, r, f.name, time.Time{}, bytes.NewReader(data.Bytes()))
 }
 
 var errModelIntegrity = errors.New("invalid model file")

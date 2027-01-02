@@ -213,3 +213,68 @@ func TestCachedModelDoesNotStartDownload(t *testing.T) {
 		t.Fatal(status)
 	}
 }
+
+func TestTranslationUpgradeDownloadsOnlyEngine(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv("LocalAppData", cache)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	if dir, err := os.UserCacheDir(); err != nil || dir != cache {
+		t.Skip("cache directory not isolated")
+	}
+	model, engine := fixtureModel("model"), fixtureModel("wasm")
+	engine.name = engineName
+	dir := filepath.Join(cache, "WinKit", "models", "opus-mt-en-zh", modelRevision)
+	if err := os.MkdirAll(filepath.Join(dir, "onnx"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, model.name), []byte("model"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/engine/"+engineName {
+			t.Errorf("unexpected download %s", r.URL)
+		}
+		fmt.Fprint(w, "wasm")
+	}))
+	defer server.Close()
+	files, models, engines := modelFiles, modelSources, engineSources
+	t.Cleanup(func() { modelFiles, modelSources, engineSources = files, models, engines })
+	modelFiles = []modelFile{model, engine}
+	for i := range modelSources {
+		modelSources[i].base = server.URL + "/model/"
+		engineSources[i].base = server.URL + "/engine/"
+	}
+	if p := CachedModel(); p.State != "partial" || p.Done != model.size || p.Total != model.size+engine.size {
+		t.Fatal(p)
+	}
+	prepare := func() *TranslationModel {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		m := &TranslationModel{current: &modelJob{cancel: cancel, progress: ModelProgress{Total: model.size + engine.size}}}
+		m.prepare(ctx, m.current)
+		if p := m.Status(false); p.State != "ready" || p.Done != p.Total {
+			t.Fatal(p)
+		}
+		return m
+	}
+	prepare()
+	server.Close()
+	if p := CachedModel(); p.State != "cached" || p.Done != p.Total {
+		t.Fatal(p)
+	}
+	m := prepare() // No network available.
+	serve := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		m.ServeHTTP(w, httptest.NewRequest("GET", "/opus-mt-en-zh/"+engineName, nil))
+		return w
+	}
+	if w := serve(); w.Code != 200 || w.Header().Get("Content-Type") != "application/wasm" || w.Body.String() != "wasm" {
+		t.Fatalf("invalid engine response %d %s", w.Code, w.Body)
+	}
+	if err := os.WriteFile(filepath.Join(dir, engineName), []byte("fake"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if w := serve(); w.Code != 500 || w.Body.String() == "fake" {
+		t.Fatal("served modified engine")
+	}
+}

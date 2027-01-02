@@ -81,7 +81,7 @@ export async function renderSettings(
       <div class="setting-list">
         ${setting(icons.refresh, "WinKit 更新", '<span id="update-status" role="status"></span>', updateControl)}
         ${setting(icons.shield, "弹窗社区规则", '<span id="feed-status" role="status"></span>', '<button id="feed-settings" class="btn">管理规则</button>')}
-        ${setting(icons.globe, "离线翻译模型", '<span id="model-status" role="status"></span>', '<button id="model-action" class="btn" disabled>正在检查</button>')}
+        ${setting(icons.globe, "离线翻译引擎和模型", '<span id="model-status" role="status"></span>', '<button id="model-action" class="btn" disabled>正在检查</button>')}
       </div>
     </div>`;
 
@@ -108,7 +108,7 @@ export async function renderSettings(
       const cached = p.state==="cached";
       const amount = Math.round(p.done/1e6)+" / "+Math.round(p.total/1e6)+" MB";
       const detail = cached ? "已缓存 · 使用时校验" : p.error || (p.state==="checking" ? "正在校验…" : p.state==="idle" ?
-        "约 120 MB · 首次翻译时自动下载" : (p.source || "已暂停")+" · "+amount);
+        "约 "+Math.round(p.total/1e6)+" MB · 首次翻译时自动下载" : (p.source || "已暂停")+" · "+amount);
       find("#model-status").textContent = detail;
       model.textContent=cached ? "已缓存" : active ? "暂停" : p.error ? "重试" : p.state==="partial" ? "继续下载" : "提前下载";
       model.disabled=cached;

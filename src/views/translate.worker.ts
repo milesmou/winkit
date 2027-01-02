@@ -1,15 +1,14 @@
 import { env, pipeline, type TranslationPipeline } from "@huggingface/transformers";
 import mjs from "../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs?url";
-import wasm from "../../node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm?url";
 
-// WinKit's private WebView protocol serves only the verified model files.
+// The private WebView protocol serves the verified model and WASM engine.
 env.localModelPath = "http://winkitmodel.localhost/";
 env.allowRemoteModels = false;
 env.allowLocalModels = true;
 env.useBrowserCache = false;
 env.backends.onnx.wasm!.numThreads = 1;
 env.backends.onnx.wasm!.wasmPaths = {
-  wasm: new URL(wasm, self.location.href).href,
+  wasm: env.localModelPath + "opus-mt-en-zh/ort-wasm-simd-threaded.wasm",
   mjs: new URL(mjs, self.location.href).href,
 };
 

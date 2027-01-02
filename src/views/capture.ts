@@ -131,8 +131,8 @@ export async function mountCapture(root: HTMLElement) {
       <div><strong>英文 → 简体中文</strong>${button("back", "返回截图", icons.x)}</div>
       <label>英文原文<textarea rows="4" maxlength="4000" aria-label="英文原文"></textarea></label>
       <div class="cap-result" role="status"></div>
-      <progress hidden aria-label="离线模型下载进度"></progress>
-      <small>首次使用自动下载约 120 MB 的模型。截图和文字仅在本机处理。</small>
+      <progress hidden aria-label="离线翻译资源下载进度"></progress>
+      <small>首次翻译自动下载引擎和模型，共约 131 MB。截图和文字仅在本机处理。</small>
       <div>${button("copy-original", "复制原文", "", "复制原文")}${button("copy-result", "复制译文", "", "复制译文")}${button("submit", "离线翻译", "", "离线翻译")}</div>
     </dialog>`;
   const ocr = document.createElement("dialog");

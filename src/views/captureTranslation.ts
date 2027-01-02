@@ -49,7 +49,7 @@ export function mountTranslation(
     }
     try {
       if (!worker) {
-        result.textContent = "正在检查本地模型…";
+        result.textContent = "正在检查翻译引擎和模型…";
         preparing = true;
         let start = true;
         while (request === generation) {
@@ -73,7 +73,7 @@ export function mountTranslation(
         if (request !== generation) return;
         preparing = false;
         progress.hidden = true;
-        note.textContent = "离线模型已就绪。截图、原文和译文均在本机处理。";
+        note.textContent = "离线翻译已就绪。截图、原文和译文均在本机处理。";
         result.textContent = "正在加载英译中模型…";
         worker = new Worker(new URL("./translate.worker.ts", import.meta.url), { type: "module" });
       } else {

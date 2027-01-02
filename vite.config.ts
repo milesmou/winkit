@@ -1,7 +1,7 @@
 import { defineConfig } from "vite";
 
 export default defineConfig({
-  // Only use the CPU backend. Its WASM binary ships with the app for offline use.
+  // Only use the CPU backend. WinKit caches its WASM binary on first translation.
   resolve: { alias: [{ find: /^onnxruntime-web$/, replacement: "onnxruntime-web/wasm" }] },
   worker: { format: "es" },
   server: {
