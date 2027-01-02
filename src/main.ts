@@ -4,12 +4,15 @@ import { showToast } from "./components/toast";
 import { mountPalette } from "./views/palette";
 import { renderOverview } from "./views/overview";
 import { renderKeymap } from "./views/keymap";
+import { renderManagement } from "./views/management";
 import { renderOptimization } from "./views/optimization";
 import { renderUninstaller } from "./views/uninstaller";
 
 const appEl = document.querySelector<HTMLDivElement>("#app")!;
 const mode = new URLSearchParams(location.search).get("mode");
-if (mode === "capture") {
+if (mode === "popup-picker") {
+  void import("./views/popupPicker").then(m => m.mountPicker(appEl));
+} else if (mode === "capture") {
   void import("./views/capture").then(m => m.mountCapture(appEl));
 } else if (mode === "palette") {
   mountPalette(appEl);
@@ -33,6 +36,7 @@ function mountMainShell(root: HTMLElement) {
           <button class="nav-item" id="tb-capture">${icons.capture}截图与录屏${icons.external}</button>
           <button class="nav-item" data-tab="keymap">${icons.keyboard}键盘管理器<span id="nav-km-badge" class="status-dot" title="键盘映射已开启" hidden></span></button>
           <button class="nav-item" data-tab="uninstaller">${icons.package}深度卸载器</button>
+          <button class="nav-item" data-tab="management">${icons.settings}系统管理</button>
           <button class="nav-item" data-tab="optimization">${icons.sliders}优化设置</button>
         </nav>
         <button class="nav-item" id="btn-open-datadir">${icons.folder}配置与备份</button>
@@ -68,7 +72,7 @@ function mountMainShell(root: HTMLElement) {
   }
 
   function switchTab(tab: string, search = "") {
-    const active = tab === "keymap" || tab === "uninstaller" || tab === "optimization" ? tab : "overview";
+    const active = tab === "keymap" || tab === "uninstaller" || tab === "management" || tab === "optimization" ? tab : "overview";
     navItems.forEach(btn => {
       if (btn.dataset.tab === active) btn.setAttribute("aria-current", "page");
       else btn.removeAttribute("aria-current");
@@ -82,6 +86,7 @@ function mountMainShell(root: HTMLElement) {
     content = next;
     if (active === "overview") void renderOverview(content, page.signal, switchTab, syncChrome);
     if (active === "keymap") void renderKeymap(content, page.signal);
+    if (active === "management") renderManagement(content, page.signal, search);
     if (active === "optimization") void renderOptimization(content, page.signal);
     if (active === "uninstaller") void renderUninstaller(content, page.signal, search);
   }

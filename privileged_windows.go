@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"winkit/internal/management"
 	"winkit/internal/optimization"
 	"winkit/internal/sysutil"
 	"winkit/internal/uninstaller"
@@ -39,6 +41,9 @@ func (t adminTask) valid() bool {
 		case "highlights", "widgets", "ceip", "updates", "uac":
 			return len(t.Cleanup.Items) == 0
 		}
+	case "menu", "startup":
+		_, err := hex.DecodeString(t.ID)
+		return len(t.ID) == 64 && err == nil && len(t.Cleanup.Items) == 0
 	case "restoreIcon":
 		return !t.Enabled && (t.ID == "arrow" || t.ID == "shield") && len(t.Cleanup.Items) == 0
 	case "cleanup":
@@ -97,6 +102,8 @@ func serveAdminTask(id string) {
 	switch task.Action {
 	case "setting":
 		_, err = optimization.Change(task.ID, task.Enabled)
+	case "menu", "startup":
+		err = management.Set(task.Action, task.ID, task.Enabled, true, true)
 	case "restoreIcon":
 		_, err = optimization.ChangeExplorer(task.ID, 0)
 	case "cleanup":

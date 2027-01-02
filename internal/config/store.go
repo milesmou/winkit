@@ -30,8 +30,22 @@ type ShortcutRemap struct {
 	Note      string `json:"note,omitempty"`
 }
 
+// PopupRule describes one explicitly selected, non-modal popup.
+type PopupRule struct {
+	ID      string `json:"id"`
+	Enabled bool   `json:"enabled"`
+	Path    string `json:"path"`
+	Class   string `json:"class"`
+	Title   string `json:"title"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+}
+
 // Settings holds all persisted WinKit preferences.
 type Settings struct {
+	PopupCommunity  bool            `json:"popupCommunity"`
+	PopupEnabled    bool            `json:"popupEnabled"`
+	PopupRules      []PopupRule     `json:"popupRules"`
 	SilentAtLogin   bool            `json:"silentAtLogin"`
 	CaptureShortcut string          `json:"captureShortcut"`
 	PaletteShortcut string          `json:"paletteShortcut"`
@@ -124,6 +138,7 @@ func (s *Store) Get() Settings {
 }
 
 func (settings Settings) clone() Settings {
+	settings.PopupRules = append([]PopupRule{}, settings.PopupRules...)
 	settings.KeyRemaps = append([]KeyRemap{}, settings.KeyRemaps...)
 	settings.ShortcutRemaps = append([]ShortcutRemap{}, settings.ShortcutRemaps...)
 	return settings

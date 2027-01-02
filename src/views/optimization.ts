@@ -68,7 +68,7 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
   const content = container.querySelector<HTMLElement>("#opt-groups")!;
   const tabs = container.querySelectorAll<HTMLButtonElement>("[data-opt-page]");
   const restart = container.querySelector<HTMLButtonElement>('[data-ex-action="restart"]')!;
-  let explorer = false;
+  let page = "system";
   let explorerState: ExplorerState | undefined;
   let busy = false;
   let widgetDenied = false;
@@ -191,9 +191,9 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
     if (button && !busy && !button.disabled) void runExplorerAction(button);
   });
   tabs.forEach(btn => btn.onclick = () => {
-    if (busy || explorer === (btn.dataset.optPage === "explorer")) return;
-    explorer = btn.dataset.optPage === "explorer";
-    restart.hidden = !explorer;
+    if (busy || page === btn.dataset.optPage) return;
+    page = btn.dataset.optPage!;
+    restart.hidden = page !== "explorer";
     container.querySelector(".page-scroll")!.scrollTop = 0;
     tabs.forEach(tab => {
       tab.classList.toggle("active", tab === btn);
@@ -207,7 +207,7 @@ export async function renderOptimization(container: HTMLElement, signal: AbortSi
     if (busy) return;
     busy = refresh.disabled = true;
     try {
-      if (explorer) {
+      if (page === "explorer") {
         const state = await OptimizationService.getExplorer();
         if (!signal.aborted) renderDesktop(state);
       } else {

@@ -105,6 +105,7 @@ func TestSearchPinyin(t *testing.T) {
 		"jisuanqi": "app:calc", "windowsjsq": "app:calc",
 		">rwglq": "sys:taskmgr", "> renwu guanliqi": "sys:taskmgr",
 		"> cqdn": "sys:restart", "> jpg lq": "winkit:open-keymap",
+		">弹窗拦截": "winkit:open-popups", ">xtgl": "winkit:open-management", ">开机启动项": "winkit:open-startup", ">解除占用": "winkit:open-locks",
 		">yhsz": "winkit:open-optimization", ">sdxzq": "winkit:open-uninstaller", ">jpys": "winkit:toggle-keymap",
 	} {
 		got := e.Search(q)

@@ -26,5 +26,6 @@ export default defineConfig({
   windows: {
     displayName: "WinKit",
     installDirName: "WinKit",
+    installerInclude: "installer.nsh",
   },
 });

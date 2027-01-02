@@ -19,15 +19,17 @@ import (
 
 	"github.com/egoist/mygo"
 	"winkit/internal/capture"
+	"winkit/internal/management"
 	"winkit/internal/sysutil"
 )
 
 type CaptureService struct{}
 
 type CaptureFrame struct {
-	PNG      string           `json:"png"`
-	Monitors []capture.Region `json:"monitors"`
-	Windows  []capture.Region `json:"windows"`
+	Pointer  capture.CursorPoint `json:"pointer"`
+	PNG      string              `json:"png"`
+	Monitors []capture.Region    `json:"monitors"`
+	Windows  []capture.Region    `json:"windows"`
 }
 
 type CaptureProgress struct {
@@ -41,6 +43,7 @@ type CaptureProgress struct {
 }
 
 type captureSession struct {
+	popupTargets    []popupTarget
 	mu              sync.Mutex
 	win             *mygo.Window
 	desktop, area   image.Rectangle
@@ -75,10 +78,12 @@ func encodeScreen(img *image.RGBA) (string, error) {
 // Start is used by the sidebar. Hide the main window only for that entry point.
 func (CaptureService) Start() { startCapture(true) }
 
-func startCapture(fromMain bool) {
+func startCapture(fromMain bool) { _ = startOverlay(fromMain, false) }
+
+func startOverlay(fromMain, picker bool) error {
 	s := &captureSession{}
 	if !currentCapture.CompareAndSwap(nil, s) {
-		return
+		return errors.New("请先结束当前截图或录屏")
 	}
 	go func() {
 		var restore bool
@@ -106,7 +111,16 @@ func startCapture(fromMain bool) {
 			fail(err)
 			return
 		}
-		s.frame.Windows = capture.Windows(s.desktop)
+		s.frame.Pointer = capture.Pointer(s.desktop)
+		regions, handles := capture.Windows(s.desktop)
+		s.frame.Windows = regions
+		title, url := "WinKit 截图", "/?mode=capture"
+		if picker {
+			title, url = "选取弹窗", "/?mode=popup-picker"
+			for _, w := range handles {
+				s.popupTargets = append(s.popupTargets, popupTarget{w, management.PopupCandidate(w)})
+			}
+		}
 		s.frame.Monitors = capture.Monitors(s.desktop)
 		s.frame.PNG, err = encodeScreen(img)
 		if err != nil {
@@ -119,7 +133,7 @@ func startCapture(fromMain bool) {
 				return
 			}
 			w := mygo.NewWindow(mygo.WindowOptions{
-				Title: "WinKit 截图", URL: "/?mode=capture", Hidden: true, Frameless: true, AlwaysOnTop: true,
+				Title: title, URL: url, Hidden: true, Frameless: true, AlwaysOnTop: true,
 				SkipTaskbar: true, DisableResize: true, DisableMaximize: true, DisableMinimize: true,
 				DisableShadow: true, BackgroundColor: "#131824",
 			})
@@ -146,6 +160,7 @@ func startCapture(fromMain bool) {
 			})
 		})
 	}()
+	return nil
 }
 
 func (s *captureSession) cleanup() {

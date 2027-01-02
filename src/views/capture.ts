@@ -9,6 +9,36 @@ type Tool = "box" | "arrow" | "pen" | "mosaic" | "text";
 type Mark = { tool: Tool; color: string; points: Point[]; text?: string };
 const clamp = (n: number, max: number) => Math.min(Math.max(n, 0), Math.max(max, 0));
 const inside = (r: Region, p: Point) => p.x >= r.x && p.y >= r.y && p.x < r.x + r.w && p.y < r.y + r.h;
+// Only snap to visible edges. The frozen windows are in front-to-back order.
+function snap(p: Point, windows: Region[], radius: number): Point {
+  const next = { ...p };
+  let dx = radius, dy = radius;
+  for (let i = 0; i < windows.length; i++) {
+    const r = windows[i]!;
+    const covered = (x: number, y: number) => windows.some((w, j) => j < i && inside(w, { x, y }));
+    const x = clamp(p.x - r.x, r.w - 1) + r.x;
+    const y = clamp(p.y - r.y, r.h - 1) + r.y;
+    if (Math.abs(p.y - y) <= radius) {
+      for (const edge of [r.x, r.x + r.w]) {
+        const d = Math.abs(edge - p.x);
+        if (d < dx && !covered(edge === r.x ? edge : edge - 1, y)) {
+          dx = d;
+          next.x = edge;
+        }
+      }
+    }
+    if (Math.abs(p.x - x) <= radius) {
+      for (const edge of [r.y, r.y + r.h]) {
+        const d = Math.abs(edge - p.y);
+        if (d < dy && !covered(x, edge === r.y ? edge : edge - 1)) {
+          dy = d;
+          next.y = edge;
+        }
+      }
+    }
+  }
+  return next;
+}
 const rect = (a: Point, b: Point) => ({
   x: Math.min(a.x, b.x),
   y: Math.min(a.y, b.y),
@@ -79,7 +109,7 @@ export async function mountCapture(root: HTMLElement) {
   root.innerHTML = `
     <div class="cap-view"><canvas></canvas></div>
     <div class="cap-region" hidden><span></span>${["nw", "n", "ne", "e", "se", "s", "sw", "w"].map((dir) => `<i data-dir="${dir}"></i>`).join("")}</div>
-    <div class="cap-tips">${icons.capture} 拖动框选 · 单击选窗口 · Ctrl+A 全屏 · Esc 退出</div>
+    <div class="cap-tips">${icons.capture} 单击选窗口 · 拖动框选 · 按住 Shift 关闭吸附 · Esc 退出</div>
     <div class="cap-bar" role="toolbar" aria-label="截图工具" hidden>
       ${drawTools.map(([id, label, path]) => button(id, label, svg(path))).join("")}
       <button id="cap-color" title="切换标注颜色" aria-label="切换标注颜色"><i></i></button>
@@ -131,6 +161,14 @@ export async function mountCapture(root: HTMLElement) {
   const colors = ["#ff414f", "#ffbc21", "#11c685", "#3686ff", "#ffffff", "#141821"];
   const scale = devicePixelRatio;
   const full = () => ({ x: 0, y: 0, w: canvas.width, h: canvas.height });
+  let last: Point | undefined;
+  const pick = (p: Point) => windows.find(r => inside(r, p)) ?? monitors.find(m => inside(m, p)) ?? full();
+  function preview(p: Point, bypass: boolean) {
+    last = p;
+    current = monitors.find(m => inside(m, p)) ?? current;
+    hover = bypass ? null : pick(p);
+    layout();
+  }
   function message(error: unknown) {
     clearTimeout(errorTimer);
     alert.textContent = String(error).replace(/^.*?CallError:\s*/, "");
@@ -287,7 +325,8 @@ export async function mountCapture(root: HTMLElement) {
   };
   root.onpointermove = (e) => {
     if (controls.active || busy || dialog.open || !input.hidden) return;
-    const p = pointer(e);
+    let p = pointer(e);
+    last = p;
     if (!long && (drag || !selection)) current = monitors.find((m) => inside(m, p)) ?? current;
     if (active) {
       if (active.tool === "pen") active.points.push(p);
@@ -295,8 +334,11 @@ export async function mountCapture(root: HTMLElement) {
       draw();
     } else if (drag) {
       const { initial: r, dir, start } = drag;
-      if (!r) selection = rect(start, p);
-      else if (dir === "move") {
+      const align = (pt: Point) => e.shiftKey || long ? pt : snap(pt, windows, 6 * scale);
+      if (!r) {
+        selection = Math.hypot(start.x - p.x, start.y - p.y) < 4 * scale ? null : rect(align(start), align(p));
+        if (selection && (selection.w < 2 || selection.h < 2)) selection = rect(start, p);
+      } else if (dir === "move") {
         const next = {
           ...r,
           x: clamp(r.x + p.x - start.x, canvas.width - r.w),
@@ -310,15 +352,16 @@ export async function mountCapture(root: HTMLElement) {
             }
         selection = next;
         if (marks.length) draw();
-      } else
+      } else {
+        p = align(p);
         selection = rect(
           { x: dir.includes("w") ? p.x : r.x, y: dir.includes("n") ? p.y : r.y },
           { x: dir.includes("e") ? p.x : r.x + r.w, y: dir.includes("s") ? p.y : r.y + r.h },
         );
+      }
       layout();
     } else if (!selection) {
-      hover = windows.find((r) => inside(r, p)) ?? null;
-      layout();
+      preview(p, e.shiftKey);
     }
   };
   root.onpointerup = (e) => {
@@ -329,7 +372,7 @@ export async function mountCapture(root: HTMLElement) {
       draw();
     }
     if (drag && (!selection || selection.w < 2 || selection.h < 2)) {
-      selection = drag.initial ?? windows.find((r) => inside(r, drag!.start)) ?? full();
+      selection = drag.initial ?? (e.shiftKey ? null : pick(drag.start));
     }
     drag = null;
     layout();
@@ -343,7 +386,7 @@ export async function mountCapture(root: HTMLElement) {
   root.oncontextmenu = (e) => {
     e.preventDefault();
     if (dialog.open || busy || controls.active) return;
-    if (selection && !long) select(null);
+    if (selection && !long) { select(null); preview(pointer(e), e.shiftKey); }
     else void api.close();
   };
   for (const [id] of drawTools) btn(id).onclick = () => setTool(tool === id ? null : id);
@@ -427,13 +470,19 @@ export async function mountCapture(root: HTMLElement) {
     if (e.key === "a" && !long) select(full());
     if (e.key === "z") btn("undo").click();
   };
+  const shiftPreview = (e: KeyboardEvent) => {
+    if (e.key === "Shift" && last && !selection && !drag && !long && !busy && !controls.active) preview(last, e.shiftKey);
+  };
+  window.addEventListener("keydown", shiftPreview);
+  window.addEventListener("keyup", shiftPreview);
   try {
     const frame = await api.frame();
     windows = frame.windows;
     monitors = frame.monitors ?? [];
     current = monitors[0];
     await load(frame.png);
-    layout();
+    if (frame.pointer && inside(full(), frame.pointer)) preview(frame.pointer, false);
+    else layout();
     await api.show();
   } catch (e) {
     await api.show();

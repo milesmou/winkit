@@ -236,6 +236,21 @@ func indexCommands(kmOn bool) []indexedCommand {
 			}, text: "截图 录屏 截屏 长截图 翻译 文字识别 截图翻译 录制 视频录制 capture screenshot snip screen record gif mp4 ocr translate changjietu fanyi",
 		},
 		{item: ResultItem{
+			ID: "winkit:open-management", Kind: KindWinKit, Title: "打开系统管理",
+			Subtitle: "按位置管理右键菜单选项", Badge: "WinKit", IconName: "settings", Payload: "tab:management:menu",
+		}, text: "右键菜单 菜单管理 context menu management yjcd"},
+		{item: ResultItem{
+			ID: "winkit:open-startup", Kind: KindWinKit, Title: "开机启动项",
+			Subtitle: "管理登录时自动运行的程序", Badge: "WinKit", IconName: "power", Payload: "tab:management:startup",
+		}, text: "开机自启 启动项管理 startup"},
+		{item: ResultItem{
+			ID: "winkit:open-popups", Kind: KindWinKit, Title: "弹窗拦截", Subtitle: "选取广告弹窗或管理拦截规则", Badge: "WinKit", IconName: "shield", Payload: "tab:management:popups",
+		}, text: "广告拦截 popup blocker tclj"},
+		{item: ResultItem{
+			ID: "winkit:open-locks", Kind: KindWinKit, Title: "文件占用",
+			Subtitle: "查找正在使用文件的程序并请求关闭", Badge: "WinKit", IconName: "lock", Payload: "tab:management:locks",
+		}, text: "解除占用 文件解锁 unlock"},
+		{item: ResultItem{
 			ID:       "winkit:open-optimization",
 			Kind:     KindWinKit,
 			Title:    "打开优化设置",

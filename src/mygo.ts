@@ -27,6 +27,7 @@ export interface AppEntry {
 export type AppKind = string;
 
 export interface CaptureFrame {
+  pointer: CursorPoint;
   png: string;
   monitors: Region[];
   windows: Region[];
@@ -52,6 +53,21 @@ export interface CleanResult {
   freedBytes: number;
   backupDir?: string;
   errors: CleanError[];
+}
+
+export interface CursorPoint {
+  x: number;
+  y: number;
+}
+
+export interface Entry {
+  menuType?: string;
+  id: string;
+  name: string;
+  detail: string;
+  scope: string;
+  enabled: boolean;
+  machine: boolean;
 }
 
 export interface ExplorerOption {
@@ -140,6 +156,34 @@ export interface OverviewState {
   dataDir: string;
   showSystemApps: boolean;
   trashLeftovers: boolean;
+}
+
+export interface Owner {
+  id: string;
+  pid: number;
+  name: string;
+  image: string;
+  reason: string;
+}
+
+export interface PopupRule {
+  id: string;
+  enabled: boolean;
+  path: string;
+  class: string;
+  title: string;
+  width: number;
+  height: number;
+}
+
+export interface PopupState {
+  community: boolean;
+  checking: boolean;
+  checked: string;
+  updateError: string;
+  enabled: boolean;
+  rules: PopupRule[];
+  error: string;
 }
 
 export interface Region {
@@ -333,6 +377,31 @@ export const OptimizationService = {
   setExplorer: bind<[string, number], ExplorerState>("OptimizationService.SetExplorer", (id: string, index: number) => [id, index]),
 } as const;
 
+export const ManagementService = {
+  closeOwner: bind<[string, string], boolean>("ManagementService.CloseOwner", (path: string, id: string) => [path, id]),
+  fileOwners: bind<[string], Owner[]>("ManagementService.FileOwners", (path: string) => [path]),
+  listItems: bind<[string], Entry[]>("ManagementService.ListItems", (kind: string) => [kind]),
+  openStartupSettings: bind<[], void>("ManagementService.OpenStartupSettings", () => []),
+  pickFile: bind<[], string>("ManagementService.PickFile", () => []),
+  setItem: bind<[string, string, boolean], Entry[]>("ManagementService.SetItem", (kind: string, id: string, enabled: boolean) => [kind, id, enabled]),
+  unlockMenu: bind<[], Entry>("ManagementService.UnlockMenu", () => []),
+} as const;
+
+export const PopupService = {
+  getState: bind<[], PopupState>("PopupService.GetState", () => []),
+  pick: bind<[], void>("PopupService.Pick", () => []),
+  refreshCommunity: bind<[], PopupState>("PopupService.RefreshCommunity", () => []),
+  removeRule: bind<[string], PopupState>("PopupService.RemoveRule", (id: string) => [id]),
+  /**
+   * Only an index from the current frozen picker can be selected. The web page
+   * cannot supply a native window handle, executable path or matching pattern.
+   */
+  select: bind<[number], boolean>("PopupService.Select", (index: number) => [index]),
+  setCommunity: bind<[boolean], PopupState>("PopupService.SetCommunity", (enabled: boolean) => [enabled]),
+  setEnabled: bind<[boolean], PopupState>("PopupService.SetEnabled", (enabled: boolean) => [enabled]),
+  setRule: bind<[string, boolean], PopupState>("PopupService.SetRule", (id: string, enabled: boolean) => [id, enabled]),
+} as const;
+
 // ---- Events ----
 
 /** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
@@ -340,6 +409,7 @@ export const events = {
   paletteOpened: event<boolean>("palette:opened"),
   navTab: event<NavPayload>("nav:tab"),
   keymapChanged: event<Status>("keymap:changed"),
+  popupsChanged: event<PopupState>("popups:changed"),
   loginChanged: event<boolean>("login:changed"),
   updatesChanged: event<UpdatePreferences>("updates:changed"),
 } as const;

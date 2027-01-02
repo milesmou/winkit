@@ -13,6 +13,7 @@
   z-index: 4;
 }
 .nav-rail {
+  min-height: 0;
   display: flex;
   flex-direction: column;
   padding: 0 14px;
@@ -36,7 +37,7 @@
   border-radius: 10px;
   box-shadow: 0 3px 7px #3264ef30, inset 0 1px 1px #ffffff70;
 }
-.nav-rail nav { flex: 1; }
+.nav-rail nav { flex: 1; min-height: 0; overflow-y: auto; }
 .nav-label {
   padding: 25px 14px 9px;
   color: var(--text-tertiary);

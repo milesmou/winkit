@@ -12,34 +12,37 @@ import (
 )
 
 var (
-	user         = windows.NewLazySystemDLL("user32.dll")
-	gdi          = windows.NewLazySystemDLL("gdi32.dll")
-	getDC        = user.NewProc("GetDC")
-	releaseDC    = user.NewProc("ReleaseDC")
-	getMetric    = user.NewProc("GetSystemMetrics")
-	setWindowPos = user.NewProc("SetWindowPos")
-	createDC     = gdi.NewProc("CreateCompatibleDC")
-	deleteDC     = gdi.NewProc("DeleteDC")
-	createDIB    = gdi.NewProc("CreateDIBSection")
-	selectObject = gdi.NewProc("SelectObject")
-	deleteObject = gdi.NewProc("DeleteObject")
-	bitBlt       = gdi.NewProc("BitBlt")
-	flush        = gdi.NewProc("GdiFlush")
-	dwmFlush     = windows.NewLazySystemDLL("dwmapi.dll").NewProc("DwmFlush")
-	enumWindow   = syscall.NewCallback(collectWindow)
-	enumMonitor  = syscall.NewCallback(collectMonitor)
-	enumDisplays = user.NewProc("EnumDisplayMonitors")
-	getPointer   = user.NewProc("GetCursorPos")
-	getCursor    = user.NewProc("GetCursorInfo")
-	getIcon      = user.NewProc("GetIconInfo")
-	drawIcon     = user.NewProc("DrawIconEx")
-	getDPI       = user.NewProc("GetDpiForWindow")
-	setAffinity  = user.NewProc("SetWindowDisplayAffinity")
+	user          = windows.NewLazySystemDLL("user32.dll")
+	gdi           = windows.NewLazySystemDLL("gdi32.dll")
+	getDC         = user.NewProc("GetDC")
+	releaseDC     = user.NewProc("ReleaseDC")
+	getMetric     = user.NewProc("GetSystemMetrics")
+	setWindowPos  = user.NewProc("SetWindowPos")
+	createDC      = gdi.NewProc("CreateCompatibleDC")
+	deleteDC      = gdi.NewProc("DeleteDC")
+	createDIB     = gdi.NewProc("CreateDIBSection")
+	selectObject  = gdi.NewProc("SelectObject")
+	deleteObject  = gdi.NewProc("DeleteObject")
+	bitBlt        = gdi.NewProc("BitBlt")
+	flush         = gdi.NewProc("GdiFlush")
+	dwmFlush      = windows.NewLazySystemDLL("dwmapi.dll").NewProc("DwmFlush")
+	isIconic      = user.NewProc("IsIconic")
+	getWindowRect = user.NewProc("GetWindowRect")
+	enumWindow    = syscall.NewCallback(collectWindow)
+	enumMonitor   = syscall.NewCallback(collectMonitor)
+	enumDisplays  = user.NewProc("EnumDisplayMonitors")
+	getPointer    = user.NewProc("GetCursorPos")
+	getCursor     = user.NewProc("GetCursorInfo")
+	getIcon       = user.NewProc("GetIconInfo")
+	drawIcon      = user.NewProc("DrawIconEx")
+	getDPI        = user.NewProc("GetDpiForWindow")
+	setAffinity   = user.NewProc("SetWindowDisplayAffinity")
 )
 
 type windowList struct {
 	desktop image.Rectangle
 	regions []Region
+	handles []windows.HWND
 }
 
 // Monitors uses the same physical pixel space as the captured frame.
@@ -82,25 +85,53 @@ func BestMonitor(desktop, area image.Rectangle) image.Rectangle {
 	return best
 }
 
+type CursorPoint struct {
+	X int `json:"x"`
+	Y int `json:"y"`
+}
+
+func Pointer(desktop image.Rectangle) CursorPoint {
+	var pt struct{ X, Y int32 }
+	if ok, _, _ := getPointer.Call(uintptr(unsafe.Pointer(&pt))); ok == 0 {
+		return CursorPoint{-1, -1}
+	}
+	return CursorPoint{int(pt.X) - desktop.Min.X, int(pt.Y) - desktop.Min.Y}
+}
+
 // Windows returns visible top-level windows in front-to-back order.
-func Windows(desktop image.Rectangle) []Region {
+func Windows(desktop image.Rectangle) ([]Region, []windows.HWND) {
 	list := windowList{desktop: desktop, regions: []Region{}}
 	_ = windows.EnumWindows(enumWindow, unsafe.Pointer(&list))
-	return list.regions
+	return list.regions, list.handles
 }
 
 func collectWindow(hwnd windows.HWND, list *windowList) uintptr {
 	if !windows.IsWindowVisible(hwnd) || hwnd == windows.GetShellWindow() {
 		return 1
 	}
+	if minimized, _, _ := isIconic.Call(uintptr(hwnd)); minimized != 0 {
+		return 1
+	}
+	var class [128]uint16
+	_, _ = windows.GetClassName(hwnd, &class[0], int32(len(class)))
+	switch windows.UTF16ToString(class[:]) {
+	case "Progman", "WorkerW", "tooltips_class32", "SysShadow", "IME", "MSCTFIME UI":
+		return 1
+	}
 	var cloaked uint32
 	_ = windows.DwmGetWindowAttribute(hwnd, windows.DWMWA_CLOAKED, unsafe.Pointer(&cloaked), 4)
 	var rect windows.Rect
-	if cloaked != 0 || windows.DwmGetWindowAttribute(hwnd, windows.DWMWA_EXTENDED_FRAME_BOUNDS, unsafe.Pointer(&rect), uint32(unsafe.Sizeof(rect))) != nil {
+	if cloaked != 0 {
 		return 1
+	}
+	if windows.DwmGetWindowAttribute(hwnd, windows.DWMWA_EXTENDED_FRAME_BOUNDS, unsafe.Pointer(&rect), uint32(unsafe.Sizeof(rect))) != nil {
+		if ok, _, _ := getWindowRect.Call(uintptr(hwnd), uintptr(unsafe.Pointer(&rect))); ok == 0 {
+			return 1
+		}
 	}
 	r := image.Rect(int(rect.Left), int(rect.Top), int(rect.Right), int(rect.Bottom)).Intersect(list.desktop).Sub(list.desktop.Min)
 	if r.Dx() >= 24 && r.Dy() >= 24 {
+		list.handles = append(list.handles, hwnd)
 		list.regions = append(list.regions, Region{r.Min.X, r.Min.Y, r.Dx(), r.Dy()})
 	}
 	return 1

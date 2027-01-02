@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
+	"winkit/internal/community"
 	"winkit/internal/config"
 )
 
@@ -127,5 +130,80 @@ func TestSilentLoginPreference(t *testing.T) {
 	}
 	if config.NewStore(dir).Get().SilentAtLogin {
 		t.Fatal("explicit opt-out was lost on reload")
+	}
+}
+
+func TestUnlockTarget(t *testing.T) {
+	const file = `C:\示例 目录\测试 & #100%.txt`
+	if got := unlockTarget([]string{"--unlock", file}); got != file {
+		t.Fatal(got)
+	}
+	for _, args := range [][]string{
+		{}, {"--unlock"}, {"--unlock", "file.txt"}, {"--unlock", file, "extra"}, {"--other", file},
+		{"--unlock", `\\server\share\file`}, {"--unlock", `C:\file:stream`}, {"--unlock", "C:\\a\x00"},
+	} {
+		if got := unlockTarget(args); got != "" {
+			t.Fatal("invalid unlock route", args)
+		}
+	}
+}
+
+func TestPopupRulesPersist(t *testing.T) {
+	dir := t.TempDir()
+	store := config.NewStore(dir)
+	rule := config.PopupRule{Path: `C:\广告测试\demo.exe`, Title: "今日推荐", Class: "test-promo", Width: 350, Height: 220}
+	if _, err := store.Update(func(s *config.Settings) { addPopup(s, rule) }); err != nil {
+		t.Fatal(err)
+	}
+	state := store.Get()
+	if !state.PopupEnabled || len(state.PopupRules) != 1 || !state.PopupRules[0].Enabled {
+		t.Fatal("missing enabled rule")
+	}
+	id := state.PopupRules[0].ID
+	state.PopupRules[0].Title = "changed"
+	if store.Get().PopupRules[0].Title != rule.Title {
+		t.Fatal("store aliases mutable rules")
+	}
+	if _, err := store.Update(func(s *config.Settings) { s.PopupRules[0].Enabled = false; addPopup(s, rule); s.PopupEnabled = false }); err != nil {
+		t.Fatal(err)
+	}
+	loaded := config.NewStore(dir).Get()
+	if loaded.PopupEnabled || len(loaded.PopupRules) != 1 || !loaded.PopupRules[0].Enabled || loaded.PopupRules[0].ID != id {
+		t.Fatal("unexpected popup settings", loaded)
+	}
+}
+
+func TestPopupCommunitySchedule(t *testing.T) {
+	var p popupSubscription
+	defer p.stop()
+	cfg := config.Settings{PopupEnabled: true}
+	p.sync(cfg)
+	if p.timer != nil || p.cancel != nil || p.snapshot.Rules != nil {
+		t.Fatal("community should be opt-in")
+	}
+	p.snapshot = community.Load(t.TempDir())
+	p.snapshot.Checked = time.Now()
+	cfg.PopupCommunity = true
+	p.sync(cfg)
+	timer := p.timer
+	if timer == nil || p.cancel != nil {
+		t.Fatal("should wait for next daily check")
+	}
+	p.sync(cfg)
+	if timer != p.timer {
+		t.Fatal("manual change reset daily check")
+	}
+	cfg.PopupEnabled = false
+	p.sync(cfg)
+	if p.timer != nil {
+		t.Fatal("scheduled check survived pause")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	p.cancel = cancel
+	cfg.PopupEnabled = true
+	cfg.PopupCommunity = false
+	p.sync(cfg)
+	if ctx.Err() == nil || p.cancel != nil {
+		t.Fatal("download survived opt-out")
 	}
 }

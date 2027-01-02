@@ -26,6 +26,7 @@ import (
 
 	"winkit/internal/config"
 	"winkit/internal/keymap"
+	"winkit/internal/management"
 	"winkit/internal/optimization"
 	"winkit/internal/palette"
 	"winkit/internal/sysutil"
@@ -72,6 +73,7 @@ var (
 	PaletteOpened  = mygo.NewEvent[bool]("palette:opened")
 	NavigateTab    = mygo.NewEvent[NavPayload]("nav:tab")
 	KeymapChanged  = mygo.NewEvent[keymap.Status]("keymap:changed")
+	PopupsChanged  = mygo.NewEvent[PopupState]("popups:changed")
 	LoginChanged   = mygo.NewEvent[bool]("login:changed")
 	UpdatesChanged = mygo.NewEvent[UpdatePreferences]("updates:changed")
 )
@@ -83,6 +85,8 @@ type winKitApp struct {
 	keymapEngine      *keymap.Engine
 	startUpdates      func()
 	mainWin           *mygo.Window
+	mainLoaded        bool
+	pendingNavigation *NavPayload
 	panelWin          *mygo.Window
 	tray              *mygo.Tray
 	trayMenu          *mygo.Menu
@@ -658,6 +662,11 @@ func (a *winKitApp) ready(relaunched bool) {
 	}
 	a.store = config.NewStore(dataDir)
 	cfg := a.store.Get()
+	applyPopups()
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		subscription.stop()
+		_ = management.ApplyPopups(config.Settings{}, nil)
+	})
 
 	// Apply saved theme
 	switch cfg.Theme {
@@ -727,7 +736,9 @@ func (a *winKitApp) ready(relaunched bool) {
 	// creation fails, leave an accessible window instead.
 	if !silentLaunch(mygo.App.WasOpenedAtLogin(), cfg.SilentAtLogin, relaunched, a.tray != nil) {
 		tab, search := "", ""
-		if relaunched && sysutil.ReopensOptimization(os.Args[1:]) {
+		if file := unlockTarget(os.Args[1:]); file != "" {
+			tab, search = "management", file
+		} else if relaunched && sysutil.ReopensOptimization(os.Args[1:]) {
 			tab = "optimization"
 		}
 		a.createMainWindow(tab, search, relaunched && sysutil.ReopensExplorer(os.Args[1:]))
@@ -740,6 +751,12 @@ func silentLaunch(login, silent, relaunched, tray bool) bool {
 
 func (a *winKitApp) createMainWindow(tab, search string, explorer bool) {
 	a.startUpdates()
+	// Keep local filenames out of the WebView URL and deliver them after the
+	// main shell has subscribed to navigation events.
+	if tab == "management" && filepath.IsAbs(search) {
+		a.pendingNavigation = &NavPayload{Tab: tab, Search: search}
+		search = "locks"
+	}
 	mainURL := "/"
 	if tab != "" {
 		query := url.Values{"tab": {tab}}
@@ -764,6 +781,13 @@ func (a *winKitApp) createMainWindow(tab, search string, explorer bool) {
 		StateKey:        "main",
 		BackgroundColor: "light-dark(#f3f3f3, #202020)",
 		URL:             mainURL,
+	})
+	a.mainWin.Page().OnDidFinishLoad(func() {
+		a.mainLoaded = true
+		if nav := a.pendingNavigation; nav != nil {
+			a.pendingNavigation = nil
+			_ = NavigateTab.Emit(a.mainWin, *nav)
+		}
 	})
 	a.mainWin.SetIcon(buildAppIcon(64))
 	a.mainWin.OnClose(func(e *mygo.CloseEvent) {
@@ -863,7 +887,12 @@ func (a *winKitApp) openMainWindow(tab string, search string) {
 		a.mainWin.Show()
 		a.mainWin.Focus()
 		if tab != "" {
-			_ = NavigateTab.Emit(a.mainWin, NavPayload{Tab: tab, Search: search})
+			nav := NavPayload{Tab: tab, Search: search}
+			if !a.mainLoaded {
+				a.pendingNavigation = &nav
+				return
+			}
+			_ = NavigateTab.Emit(a.mainWin, nav)
 		}
 	})
 }
@@ -912,6 +941,10 @@ func (a *winKitApp) syncTrayMenu() {
 			Click:       func(*mygo.MenuItem, *mygo.Window) { startCapture(false) },
 		},
 		{
+			Label: "选取弹窗拦截…",
+			Click: func(*mygo.MenuItem, *mygo.Window) { _ = startOverlay(true, true) },
+		},
+		{
 			Label: "打开 WinKit 主界面",
 			Click: func(*mygo.MenuItem, *mygo.Window) { a.openMainWindow("overview", "") },
 		},
@@ -930,6 +963,10 @@ func (a *winKitApp) syncTrayMenu() {
 			Click: func(*mygo.MenuItem, *mygo.Window) { a.openMainWindow("uninstaller", "") },
 		},
 		mygo.Separator(),
+		{
+			Label: "系统管理",
+			Click: func(*mygo.MenuItem, *mygo.Window) { a.openMainWindow("management", "") },
+		},
 		{
 			Label: "优化设置",
 			Click: func(*mygo.MenuItem, *mygo.Window) { a.openMainWindow("optimization", "") },
@@ -1109,6 +1146,8 @@ func main() {
 	mygo.Bind(KeymapService{})
 	mygo.Bind(UninstallerService{})
 	mygo.Bind(OptimizationService{})
+	mygo.Bind(ManagementService{})
+	mygo.Bind(PopupService{})
 
 	// Initialize the store and tray before any queued second-instance callbacks.
 	var relaunched bool
@@ -1129,6 +1168,10 @@ func main() {
 	mygo.App.OnWindowAllClosed(func() {}) // Stay alive in Windows system tray
 	mygo.App.OnSecondInstance(func(args []string, _ string) {
 		if len(args) > 0 && args[len(args)-1] == loginMarker && app.store.Get().SilentAtLogin {
+			return
+		}
+		if file := unlockTarget(args); file != "" {
+			app.openMainWindow("management", file)
 			return
 		}
 		app.openMainWindow("", "")
