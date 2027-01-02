@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,21 +31,33 @@ type CaptureFrame struct {
 }
 
 type CaptureProgress struct {
-	Height int    `json:"height"`
-	Hint   string `json:"hint"`
+	Movable  bool   `json:"movable"`
+	Height   int    `json:"height"`
+	Preview  string `json:"preview,omitempty"`
+	StopAuto bool   `json:"stopAuto,omitempty"`
+	Elapsed  int    `json:"elapsed"`
+	Paused   bool   `json:"paused"`
+	Hint     string `json:"hint"`
 }
 
 type captureSession struct {
-	mu            sync.Mutex
-	win           *mygo.Window
-	desktop, area image.Rectangle
-	frame         CaptureFrame
-	scroll        *capture.Scroll
-	format, path  string
-	stop          context.CancelFunc
-	watchdog      *time.Timer
-	done          chan struct{}
-	recordErr     error
+	mu              sync.Mutex
+	win             *mygo.Window
+	desktop, area   image.Rectangle
+	frame           CaptureFrame
+	scroll          *capture.Scroll
+	auto            capture.AutoScroll
+	thumbnailHeight int
+	timeline        *capture.Timeline
+	movable         bool
+	outline         capture.Outline // Only on the main thread.
+	finalized       bool
+	format, path    string
+	stop            context.CancelFunc
+	watchdog        *time.Timer
+	done            chan struct{}
+	recordErr       error
+	model           capture.TranslationModel
 }
 
 var currentCapture atomic.Pointer[captureSession]
@@ -113,6 +126,8 @@ func startCapture(fromMain bool) {
 			s.win = w
 			sysutil.HideWindowBorder(w.NativeHandle())
 			w.OnClosed(func() {
+				s.outline.Close()
+				s.outline = 0
 				finish()
 				captureCleanup.Add(1)
 				go func() { defer captureCleanup.Done(); s.cleanup() }()
@@ -134,8 +149,13 @@ func startCapture(fromMain bool) {
 }
 
 func (s *captureSession) cleanup() {
+	s.model.Cancel()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.releaseRecording()
+}
+
+func (s *captureSession) releaseRecording() {
 	if s.stop != nil {
 		s.watchdog.Stop()
 		s.stop()
@@ -144,6 +164,10 @@ func (s *captureSession) cleanup() {
 	if s.path != "" {
 		_ = os.Remove(s.path)
 	}
+	s.path = ""
+	s.stop = nil
+	s.timeline = nil
+	s.finalized = false
 }
 
 // Only the transient capture window may fetch its frame or start recording.
@@ -209,10 +233,14 @@ func (CaptureService) Export(ctx context.Context, encoded string, save bool) (bo
 	if err != nil || cfg.Width > 32767 || cfg.Height > 32767 || cfg.Width*cfg.Height > 64<<20 {
 		return false, errors.New("无效的截图")
 	}
+	return exportPNG(s.win, data, save)
+}
+
+func exportPNG(win *mygo.Window, data []byte, save bool) (bool, error) {
 	if !save {
 		return true, mygo.Clipboard.WriteImage(data)
 	}
-	path, err := savePath(s.win, "png")
+	path, err := savePath(win, "png")
 	if path == "" || err != nil {
 		return false, err
 	}
@@ -224,6 +252,8 @@ func (s *captureSession) editor(bounds image.Rectangle) {
 		if s.win.IsDestroyed() {
 			return
 		}
+		s.outline.Close()
+		s.outline = 0
 		s.win.SetContentProtection(false)
 		_ = capture.Place(s.win.NativeHandle(), bounds)
 		s.win.Show()
@@ -238,7 +268,7 @@ func (CaptureService) Begin(ctx context.Context, region capture.Region, format s
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.scroll != nil || s.stop != nil {
+	if s.format != "" {
 		return errors.New("已有任务运行中")
 	}
 	area := region.Rect().Add(s.desktop.Min)
@@ -260,8 +290,9 @@ func (CaptureService) Begin(ctx context.Context, region capture.Region, format s
 			return
 		}
 		s.win.Hide()
-		err = capture.Controller(s.win.NativeHandle(), s.desktop, area)
+		s.movable, err = capture.Controller(s.win.NativeHandle(), s.desktop, area, format == "scroll")
 		if err == nil {
+			s.outline = capture.ShowOutline(area)
 			s.win.ShowInactive()
 		}
 	})
@@ -283,20 +314,40 @@ func (CaptureService) Begin(ctx context.Context, region capture.Region, format s
 			return e
 		}
 		s.scroll = &capture.Scroll{}
-		return s.scroll.Add(img)
+		if err := s.scroll.Add(img); err != nil {
+			return err
+		}
+		s.thumbnailHeight = 0
+		s.auto = capture.AutoScroll{}
+	}
+	s.format = format
+	return nil
+}
+
+func (CaptureService) StartRecording(ctx context.Context, fps int, cursor bool) error {
+	s, err := session(ctx)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	format := s.format
+	if (format != "mp4" && format != "gif") || s.stop != nil || s.win.IsDestroyed() {
+		return errors.New("请先选择录制区域")
 	}
 	temp, err := os.CreateTemp("", "winkit-*."+format)
 	if err != nil {
 		return err
 	}
 	temp.Close()
-	s.path, s.format = temp.Name(), format
+	s.path = temp.Name()
+	s.timeline = &capture.Timeline{}
 	recording, cancel := context.WithCancel(context.Background())
 	s.stop = cancel
 	s.done = make(chan struct{})
 	ready := make(chan error, 1)
 	go func() {
-		s.recordErr = capture.Record(recording, area, format, s.path, ready)
+		s.recordErr = capture.Record(recording, s.area, format, s.path, fps, cursor, s.timeline, ready)
 		close(s.done)
 	}()
 	if err = <-ready; err != nil {
@@ -312,14 +363,42 @@ func (CaptureService) Begin(ctx context.Context, region capture.Region, format s
 	return err
 }
 
-func (CaptureService) Tick(ctx context.Context) (CaptureProgress, error) {
+func (CaptureService) PauseRecording(ctx context.Context, paused bool) error {
+	s, err := session(ctx)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stop == nil || s.finalized {
+		return errors.New("未在录制")
+	}
+	s.timeline.Pause(paused)
+	return nil
+}
+
+func (CaptureService) Reset(ctx context.Context) error {
+	s, err := session(ctx)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.releaseRecording()
+	s.scroll = nil
+	s.format = ""
+	s.editor(s.desktop)
+	return nil
+}
+
+func (CaptureService) Tick(ctx context.Context, auto bool) (CaptureProgress, error) {
 	s, err := session(ctx)
 	if err != nil {
 		return CaptureProgress{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var p CaptureProgress
+	p := CaptureProgress{Movable: s.movable}
 	if s.scroll != nil {
 		img, err := capture.Grab(s.area)
 		if err != nil {
@@ -327,9 +406,28 @@ func (CaptureService) Tick(ctx context.Context) (CaptureProgress, error) {
 		}
 		if err = s.scroll.Add(img); err != nil {
 			p.Hint = err.Error()
+			p.StopAuto = true
 		}
 		p.Height = s.scroll.Image.Rect.Dy()
-	} else if s.stop != nil {
+		if p.Height != s.thumbnailHeight {
+			p.Preview, err = encodeScreen(s.scroll.Preview())
+			if err != nil {
+				return p, err
+			}
+			s.thumbnailHeight = p.Height
+		}
+		if !auto || p.StopAuto {
+			s.auto = capture.AutoScroll{}
+		} else {
+			var keep bool
+			p.Hint, keep = s.auto.Step(time.Now(), p.Height, func() (bool, error) {
+				return s.auto.Target.Down(s.area, s.win.NativeHandle())
+			})
+			p.StopAuto = !keep
+		}
+	} else if s.stop != nil && !s.finalized {
+		elapsed, paused := s.timeline.State()
+		p.Elapsed, p.Paused = int(elapsed/time.Millisecond), paused
 		select {
 		case <-s.done:
 			if s.recordErr != nil {
@@ -341,6 +439,29 @@ func (CaptureService) Tick(ctx context.Context) (CaptureProgress, error) {
 		}
 	}
 	return p, nil
+}
+
+// Keep quick export in Go so a large stitched image never needs to take a
+// round trip through WebView2. Canceling the save dialog keeps the session.
+func (CaptureService) ExportScroll(ctx context.Context, save bool) (bool, error) {
+	s, err := session(ctx)
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	if s.scroll == nil {
+		s.mu.Unlock()
+		return false, errors.New("没有长截图")
+	}
+	s.auto = capture.AutoScroll{}
+	var data bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	err = enc.Encode(&data, s.scroll.Image)
+	s.mu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	return exportPNG(s.win, data.Bytes(), save)
 }
 
 func (CaptureService) FinishScroll(ctx context.Context) (string, error) {
@@ -358,8 +479,59 @@ func (CaptureService) FinishScroll(ctx context.Context) (string, error) {
 		return "", err
 	}
 	s.scroll = nil
+	s.format = ""
 	s.editor(capture.BestMonitor(s.desktop, s.area))
 	return data, nil
+}
+
+func (CaptureService) FinishRecording(ctx context.Context) (int, error) {
+	s, err := session(ctx)
+	if err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stop == nil {
+		return 0, errors.New("没有录制任务")
+	}
+	s.watchdog.Stop()
+	s.stop()
+	<-s.done
+	if s.recordErr != nil {
+		return 0, s.recordErr
+	}
+	s.finalized = true
+	info, err := os.Stat(s.path)
+	if err != nil {
+		return 0, err
+	}
+	s.editor(capture.PreviewBounds(s.win.NativeHandle(), capture.BestMonitor(s.desktop, s.area)))
+	return int(info.Size()), nil
+}
+
+// Only the capture WebView can request its own finalized clip. ServeContent
+// supports seeking by byte range and never exposes a filesystem path.
+func serveRecording(w http.ResponseWriter, r *http.Request) {
+	s, err := session(r.Context())
+	if err != nil || (r.Method != "GET" && r.Method != "HEAD") {
+		http.NotFound(w, r)
+		return
+	}
+	s.mu.Lock()
+	if !s.finalized || r.URL.Path != "/preview."+s.format {
+		s.mu.Unlock()
+		http.NotFound(w, r)
+		return
+	}
+	f, err := capture.OpenPreview(s.path)
+	s.mu.Unlock()
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, r.URL.Path, time.Time{}, f)
 }
 
 func (CaptureService) SaveRecording(ctx context.Context) (bool, error) {
@@ -368,19 +540,19 @@ func (CaptureService) SaveRecording(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stop == nil {
-		return false, errors.New("没有录制任务")
+	ready, format := s.finalized, s.format
+	s.mu.Unlock()
+	if !ready {
+		return false, errors.New("请先停止录制")
 	}
-	s.watchdog.Stop()
-	s.stop()
-	<-s.done
-	if s.recordErr != nil {
-		return false, s.recordErr
-	}
-	path, err := savePath(s.win, s.format)
+	path, err := savePath(s.win, format)
 	if err != nil || path == "" {
 		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.finalized || s.format != format {
+		return false, errors.New("录制已结束")
 	}
 	src, err := os.Open(s.path)
 	if err != nil {
@@ -402,11 +574,27 @@ func (CaptureService) Recognize(ctx context.Context, encoded string) (string, er
 	return capture.Recognize(ctx, encoded)
 }
 
-func (CaptureService) Translate(ctx context.Context, text string) (string, error) {
-	if _, err := session(ctx); err != nil {
-		return "", err
+func (CaptureService) TranslationModel(ctx context.Context, start bool) (capture.ModelProgress, error) {
+	s, err := session(ctx)
+	if err != nil {
+		return capture.ModelProgress{}, err
 	}
-	return capture.Translate(ctx, text)
+	return s.model.Status(start), nil
+}
+
+func (CaptureService) CancelModel(ctx context.Context) {
+	if s, err := session(ctx); err == nil {
+		s.model.Cancel()
+	}
+}
+
+func serveModel(w http.ResponseWriter, r *http.Request) {
+	s, err := session(r.Context())
+	if err != nil || r.Method != http.MethodGet {
+		http.NotFound(w, r)
+		return
+	}
+	s.model.ServeHTTP(w, r)
 }
 
 func (CaptureService) CopyText(ctx context.Context, text string) error {

@@ -1,6 +1,8 @@
 import { CaptureService as api, type Region } from "../mygo";
 import { icons } from "../components/icons";
 import "../styles/capture.css";
+import { mountTranslation } from "./captureTranslation";
+import { mountControls } from "./captureControls";
 
 type Point = { x: number; y: number };
 type Tool = "box" | "arrow" | "pen" | "mosaic" | "text";
@@ -85,23 +87,21 @@ export async function mountCapture(root: HTMLElement) {
       <b></b>
       ${button("scroll", "向下滚动截图", svg("M6 8V3h12v5M6 16v5h12v-5M12 7v10m-4-4 4 4 4-4"), "长截图")}
       ${button("translate", "识别英文并翻译", icons.globe, "翻译")}
-      ${button("mp4", "录制无声 MP4 视频", svg("M3 6h12v12H3zM15 10l6-4v12l-6-4"), "MP4")}
-      ${button("gif", "录制 GIF 动图", "", "GIF")}
+      ${button("record", "录制 MP4 视频或 GIF 动图", svg("M3 6h12v12H3zM15 10l6-4v12l-6-4"), "录屏")}
       <b></b>
       ${button("save", "保存 PNG (Ctrl+S)", svg("M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"))}
       ${button("exit", "取消 (Esc)", icons.x)}
       ${button("copy", "复制 (Enter)", svg("m5 12 4 4 10-10"), "复制")}
     </div>
-    <div class="cap-mini" hidden><i></i><div><strong></strong><small></small></div>
-      ${button("finish", "完成", "", "完成")}${button("discard", "放弃并关闭", icons.x)}</div>
     <div class="cap-alert" role="alert" hidden></div>
     <input class="cap-text" aria-label="输入标注" placeholder="输入文字后按 Enter" hidden>
     <dialog class="cap-translation">
-      <div><strong>英文翻译</strong>${button("back", "返回截图", icons.x)}</div>
-      <label>英文原文<textarea rows="4" aria-label="英文原文"></textarea></label>
+      <div><strong>英文 → 简体中文</strong>${button("back", "返回截图", icons.x)}</div>
+      <label>英文原文<textarea rows="4" maxlength="4000" aria-label="英文原文"></textarea></label>
       <div class="cap-result" role="status"></div>
-      <small>点击「联网翻译」将上方文字发送至 MyMemory。图片仅在本机识别，请先移除敏感信息。</small>
-      <div>${button("copy-original", "复制原文", "", "复制原文")}${button("copy-result", "复制译文", "", "复制译文")}${button("submit", "联网翻译", "", "联网翻译")}</div>
+      <progress hidden aria-label="离线模型下载进度"></progress>
+      <small>首次使用自动下载约 120 MB 的模型。截图和文字仅在本机处理。</small>
+      <div>${button("copy-original", "复制原文", "", "复制原文")}${button("copy-result", "复制译文", "", "复制译文")}${button("submit", "离线翻译", "", "离线翻译")}</div>
     </dialog>`;
   const el = <T extends HTMLElement = HTMLElement>(selector: string) => root.querySelector<T>(selector)!;
   const btn = (id: string) => el<HTMLButtonElement>("#cap-" + id);
@@ -112,11 +112,8 @@ export async function mountCapture(root: HTMLElement) {
     bar = el(".cap-bar"),
     tips = el(".cap-tips");
   const input = el<HTMLInputElement>(".cap-text"),
-    mini = el(".cap-mini"),
     alert = el(".cap-alert");
-  const dialog = el<HTMLDialogElement>("dialog"),
-    source = el<HTMLTextAreaElement>("textarea"),
-    result = el(".cap-result");
+  const dialog = el<HTMLDialogElement>("dialog");
   let photo = new Image(),
     windows: Region[] = [],
     monitors: Region[] = [];
@@ -129,8 +126,6 @@ export async function mountCapture(root: HTMLElement) {
   let drag: { start: Point; initial: Region | null; dir: string } | null = null;
   let busy = false,
     long = false,
-    mode = "",
-    statusTimer = 0,
     errorTimer = 0;
   let color = 0;
   const colors = ["#ff414f", "#ffbc21", "#11c685", "#3686ff", "#ffffff", "#141821"];
@@ -181,7 +176,7 @@ export async function mountCapture(root: HTMLElement) {
     box.style.cursor = tool ? "crosshair" : "move";
   }
   function layout() {
-    if (mode) return;
+    if (controls.active) return;
     const r = selection ?? hover;
     box.hidden = !r || long;
     bar.hidden = !selection || !!drag || !!active || !input.hidden;
@@ -196,8 +191,10 @@ export async function mountCapture(root: HTMLElement) {
     tips.style.left = alert.style.left = (left + right) / 2 + "px";
     tips.style.top = topEdge + 24 + "px";
     alert.style.bottom = innerHeight - bottom + monitor.h * sy * 0.16 + "px";
-    dialog.style.left = (left + right) / 2 + "px";
-    dialog.style.top = (topEdge + bottom) / 2 + "px";
+    for (const panel of root.querySelectorAll<HTMLDialogElement>("dialog")) {
+      panel.style.left = (left + right) / 2 + "px";
+      panel.style.top = (topEdge + bottom) / 2 + "px";
+    }
     bar.style.maxWidth = Math.max(100, right - left - 20) + "px";
     if (!r) return;
     const x = r.x * sx,
@@ -223,7 +220,7 @@ export async function mountCapture(root: HTMLElement) {
         : left +
           pad +
           clamp(x + w - bar.offsetWidth - left - pad, right - left - bar.offsetWidth - pad * 2)) + "px";
-    for (const id of ["scroll", "mp4", "gif"]) {
+    for (const id of ["scroll", "record"]) {
       const button = btn(id);
       button.disabled = long || marks.length > 0;
       button.title = marks.length ? "请先撤销标注或重新框选" : button.getAttribute("aria-label")!;
@@ -250,7 +247,7 @@ export async function mountCapture(root: HTMLElement) {
   input.onblur = () => commitText();
   root.onpointerdown = (e) => {
     if (
-      mode ||
+      controls.active ||
       busy ||
       e.button !== 0 ||
       (e.target as Element).closest("button,.cap-bar,dialog,input") ||
@@ -289,7 +286,7 @@ export async function mountCapture(root: HTMLElement) {
     layout();
   };
   root.onpointermove = (e) => {
-    if (mode || busy || dialog.open || !input.hidden) return;
+    if (controls.active || busy || dialog.open || !input.hidden) return;
     const p = pointer(e);
     if (!long && (drag || !selection)) current = monitors.find((m) => inside(m, p)) ?? current;
     if (active) {
@@ -325,7 +322,7 @@ export async function mountCapture(root: HTMLElement) {
     }
   };
   root.onpointerup = (e) => {
-    if (e.button !== 0 || mode || !input.hidden) return;
+    if (e.button !== 0 || controls.active || !input.hidden) return;
     if (active) {
       if (active.points.length > 1) marks.push(active);
       active = null;
@@ -345,7 +342,7 @@ export async function mountCapture(root: HTMLElement) {
   };
   root.oncontextmenu = (e) => {
     e.preventDefault();
-    if (dialog.open || busy || mode) return;
+    if (dialog.open || busy || controls.active) return;
     if (selection && !long) select(null);
     else void api.close();
   };
@@ -378,138 +375,30 @@ export async function mountCapture(root: HTMLElement) {
   btn("save").onclick = () => output(true);
   btn("exit").onclick = () => void api.close();
   root.ondblclick = (e) => {
-    if (!mode && !tool && !long && !dialog.open && !(e.target as Element).closest("button,input,.cap-bar"))
+    if (
+      !controls.active &&
+      !tool &&
+      !long &&
+      !dialog.open &&
+      !(e.target as Element).closest("button,input,.cap-bar")
+    )
       output(false);
   };
 
-  let translationRequest = 0;
-  dialog.onclose = () => translationRequest++;
-  btn("translate").onclick = async () => {
-    source.value = "";
-    source.disabled = true;
-    btn("submit").disabled = true;
-    btn("copy-result").disabled = true;
-    result.textContent = "正在本机识别英文…";
-    dialog.showModal();
-    const request = ++translationRequest;
-    try {
-      const recognized = await api.recognize(crop(true));
-      if (request !== translationRequest) return;
-      source.value = recognized;
-      result.textContent = "请核对原文后再翻译。";
-    } catch (e) {
-      if (request === translationRequest) result.textContent = String(e);
-    } finally {
-      if (request === translationRequest) source.disabled = false;
-      if (request === translationRequest) btn("submit").disabled = false;
-    }
-  };
-  btn("back").onclick = () => dialog.close();
-  btn("submit").onclick = async () => {
-    const request = ++translationRequest;
-    btn("submit").disabled = true;
-    btn("copy-result").disabled = true;
-    result.textContent = "正在翻译…";
-    try {
-      const translated = await api.translate(source.value);
-      if (request !== translationRequest) return;
-      result.textContent = translated;
-      btn("copy-result").disabled = false;
-    } catch (e) {
-      if (request === translationRequest) result.textContent = String(e);
-    } finally {
-      if (request === translationRequest) btn("submit").disabled = false;
-    }
-  };
-  btn("copy-original").onclick = () => void api.copyText(source.value).then(() => dialog.close());
-  btn("copy-result").onclick = () => void api.copyText(result.textContent!).then(() => dialog.close());
+  mountTranslation(dialog, btn, () => crop(true));
 
-  const title = el(".cap-mini strong"),
-    hint = el(".cap-mini small");
-  function controller(on: boolean) {
-    root.classList.toggle("controlling", on);
-    mini.hidden = !on;
-    alert.hidden = true;
-  }
-  async function begin(kind: string) {
-    if (!selection) return;
-    const scroll = kind === "scroll";
-    mode = kind;
-    title.textContent = scroll ? "向下滚动选区内容" : "正在准备录制…";
-    hint.textContent = scroll ? "保留部分重叠画面" : "仅录制画面";
-    btn("finish").textContent = scroll ? "完成" : "停止并保存";
-    btn("finish").disabled = true;
-    controller(true);
-    try {
-      await api.begin(selection, kind);
-    } catch (e) {
-      mode = "";
-      controller(false);
-      layout();
-      throw e;
-    }
-    btn("finish").disabled = false;
-    const start = Date.now();
-    async function tick() {
-      try {
-        const state = await api.tick();
-        if (mode !== kind) return;
-        const seconds = Math.floor((Date.now() - start) / 1000);
-        const time = [Math.floor(seconds / 60), seconds % 60]
-          .map((n) => String(n).padStart(2, "0"))
-          .join(":");
-        title.textContent = scroll
-          ? `长截图 · ${selection!.w} × ${state.height}`
-          : `${kind.toUpperCase()} 录制中 · ${time}`;
-        hint.textContent = state.hint || (scroll ? "请在原窗口缓慢向下滚动" : "仅录制画面");
-        statusTimer = window.setTimeout(tick, scroll ? 95 : 400);
-      } catch (e) {
-        title.textContent = scroll ? "长截图已暂停" : "录制中止";
-        hint.textContent = String(e);
-      }
-    }
-    void tick();
-  }
-  for (const id of ["scroll", "mp4", "gif"]) btn(id).onclick = () => void task(() => begin(id));
-  btn("finish").onclick = () =>
-    void task(async () => {
-      clearTimeout(statusTimer);
-      const scroll = mode === "scroll";
-      mode = "done";
-      title.textContent = scroll ? "正在拼接…" : "录制已停止";
-      hint.textContent = scroll ? "请稍候" : "请选择保存位置";
-      try {
-        if (!scroll) {
-          btn("finish").textContent = "另存为";
-          if (await api.saveRecording()) await api.close();
-          return;
-        }
-        const data = await api.finishScroll();
-        await load(data);
-        mode = "";
-        long = true;
-        controller(false);
-        root.classList.add("cap-long");
-        canvas.style.width = `${Math.min(innerWidth - 48, canvas.width / scale)}px`;
-        select(full());
-      } catch (e) {
-        hint.textContent = String(e);
-        if (scroll) mode = "scroll";
-      }
-    });
-  let confirmDiscard = false;
-  btn("discard").onclick = () => {
-    if (mode === "scroll" || confirmDiscard) {
-      void api.close();
-      return;
-    }
-    confirmDiscard = true;
-    btn("discard").textContent = "确认放弃";
-    window.setTimeout(() => {
-      confirmDiscard = false;
-      btn("discard").innerHTML = icons.x;
-    }, 3000);
-  };
+  const controls = mountControls(root, {
+    selection: () => selection,
+    restore: layout,
+    error: message,
+    async editLong(png) {
+      await load(png);
+      long = true;
+      root.classList.add("cap-long");
+      canvas.style.width = `${Math.min(innerWidth - 48, canvas.width / scale)}px`;
+      select(full());
+    },
+  });
   window.onresize = layout;
   window.onkeydown = (e) => {
     if (dialog.open || busy) return;
@@ -520,9 +409,8 @@ export async function mountCapture(root: HTMLElement) {
       }
       return;
     }
-    if (mode) {
-      if (e.key === "Enter") btn("finish").click();
-      if (e.key === "Escape" && mode === "scroll") void api.close();
+    if (controls.active) {
+      controls.key(e);
       return;
     }
     if (e.key === "Escape") {

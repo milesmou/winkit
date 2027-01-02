@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 type encoder interface {
@@ -68,18 +70,52 @@ func (g *gifWriter) close() error {
 	return errors.Join(err, g.file.Close())
 }
 
+// Timeline measures only recorded time. A paused recorder never reads the screen.
+type Timeline struct {
+	mu              sync.Mutex
+	started, paused time.Time
+	skipped         time.Duration
+}
+
+func (t *Timeline) Pause(on bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if on && t.paused.IsZero() {
+		t.paused = time.Now()
+	}
+	if !on && !t.paused.IsZero() {
+		t.skipped += time.Since(t.paused)
+		t.paused = time.Time{}
+	}
+}
+
+func (t *Timeline) State() (time.Duration, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.started.IsZero() {
+		return 0, false
+	}
+	if !t.paused.IsZero() {
+		return t.paused.Sub(t.started) - t.skipped, true
+	}
+	return time.Since(t.started) - t.skipped, false
+}
+
 // Record streams frames directly to disk and uses elapsed time for dropped
 // frames. A stop request still finalizes the file before returning.
-func Record(ctx context.Context, area image.Rectangle, format, path string, ready chan<- error) (err error) {
+func Record(ctx context.Context, area image.Rectangle, format, path string, fps int, cursor bool, timeline *Timeline, ready chan<- error) (err error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	var enc encoder
-	fps := 20
+	if fps != 10 && fps != 15 && fps != 20 && fps != 30 {
+		err = errors.New("请选择有效帧率")
+		ready <- err
+		return err
+	}
 	switch format {
 	case "mp4":
 		enc, err = newMP4(path, area.Dx(), area.Dy(), fps)
 	case "gif":
-		fps = 10
 		var file *os.File
 		file, err = os.Create(path)
 		enc = &gifWriter{file: file}
@@ -91,7 +127,10 @@ func Record(ctx context.Context, area image.Rectangle, format, path string, read
 		return err
 	}
 	defer func() { err = errors.Join(err, enc.close()) }()
-	frame, err := grab(area, true)
+	frame, err := grab(area, cursor)
+	timeline.mu.Lock()
+	timeline.started = time.Now()
+	timeline.mu.Unlock()
 	ready <- err
 	if err != nil {
 		return err
@@ -99,24 +138,44 @@ func Record(ctx context.Context, area image.Rectangle, format, path string, read
 	period := time.Second / time.Duration(fps)
 	timer := time.NewTicker(period)
 	defer timer.Stop()
-	begin := time.Now()
+
 	var stamp time.Duration
 	for {
 		select {
 		case <-ctx.Done():
 		case <-timer.C:
 		}
-		elapsed := time.Since(begin)
-		if err := enc.write(frame, stamp, max(elapsed-stamp, time.Millisecond)); err != nil {
-			return err
+		elapsed, paused := timeline.State()
+		if frame != nil {
+			if err := enc.write(frame, stamp, max(elapsed-stamp, time.Millisecond)); err != nil {
+				return err
+			}
+			frame = nil
 		}
 		if ctx.Err() != nil {
 			return nil
 		}
+		if paused {
+			continue
+		}
 		stamp = elapsed
-		frame, err = grab(area, true)
+		frame, err = grab(area, cursor)
 		if err != nil {
 			return err
 		}
 	}
+}
+
+// The player may still have an outstanding range request when the user
+// closes the preview or starts over. Allow deletion as soon as it closes.
+func OpenPreview(path string) (*os.File, error) {
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(h), path), nil
 }

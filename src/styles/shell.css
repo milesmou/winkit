@@ -81,6 +81,9 @@
   box-shadow: 0 0 0 4px var(--success-bg);
 }
 #version, #nav-km-badge { margin-left: auto; color: var(--text-tertiary); }
+#version { background: transparent; border: 0; font: inherit; cursor: pointer; padding: 5px; border-radius: 6px; }
+#version:hover, #version.has-update { color: var(--accent); background: var(--accent-subtle); }
+#version.has-update::before { content: "↑ "; }
 .content-pane { min-height: 0; display: flex; }
 .page-scroll {
   width: 100%;
@@ -186,8 +189,9 @@
 #sel-hotkey-preset, #edit-capture-key { min-width: 168px; }
 #edit-capture-key { justify-content: space-between; gap: 12px; }
 #edit-capture-key svg { color: var(--text-secondary); }
-.capture-control, .hotkey-options { display: flex; align-items: center; gap: 6px; }
-.capture-control { flex: none; }
+.capture-control, .hotkey-options, .update-control { display: flex; align-items: center; gap: 6px; }
+.capture-control, .update-control { flex: none; }
+#update-mode { min-width: 168px; }
 #retry-capture-key { color: var(--accent); }
 .capture-hotkey-dialog.modal-card { max-width: 466px; }
 .capture-hotkey-dialog .modal-footer { justify-content: flex-end; }
@@ -208,10 +212,17 @@
 }
 .hotkey-preview .kbd { padding: 5px 11px; font-size: 15px; }
 .hotkey-preview + p { color: var(--text-secondary); }
-@media (min-height: 711px) and (max-height: 790px) {
+@media (min-height: 711px) and (max-height: 860px) {
   .overview { padding-bottom: 16px; }
   .overview .setting-row { min-height: 56px; }
   .overview .section-title { margin-top: 19px; }
+}
+@media (min-height: 711px) and (max-height: 770px) {
+  .overview .hero { padding-block: 16px; }
+  .overview .launch-row { margin-top: 13px; }
+  .overview .tool-links { margin-top: 12px; }
+  .overview .tool-link { padding-block: 14px; }
+  .overview .setting-row { min-height: 54px; }
 }
 #theme-seg svg { width: 15px; height: 15px; }
 

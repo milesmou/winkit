@@ -49,6 +49,13 @@ export async function renderOverview(
   const appearance = `<div class="segmented" id="theme-seg" role="group" aria-label="外观主题">
     ${themes.map(([id, icon, title]) => `<button class="seg-btn" data-theme="${id}">${icon}${title}</button>`).join("")}
   </div>`;
+  const updateControl = `<div class="update-control">
+    <button id="check-updates" class="btn btn-subtle">检查更新</button>
+    ${selectField("update-mode", "应用更新方式", `
+      <option value="manual">仅手动检查</option>
+      <option value="check">自动检查</option>
+      <option value="install">自动下载并安装</option>`)}
+  </div>`;
 
   container.innerHTML = `
     <div class="page-scroll overview">
@@ -81,6 +88,7 @@ export async function renderOverview(
         ${setting(icons.keyboard, "全局键盘映射", "应用已启用的单键和组合键规则", toggle("chk-keymap", "全局键盘映射", false))}
         ${setting(icons.palette, "外观主题", "选择 WinKit 的显示模式", appearance)}
         ${setting(icons.power, "开机自启动", "登录 Windows 后自动运行并驻留托盘", toggle("chk-login", "开机自启动", false))}
+        ${setting(icons.refresh, "应用更新", '<span id="update-status" role="status"></span>', updateControl)}
       </div>
     </div>`;
 
@@ -88,6 +96,8 @@ export async function renderOverview(
   const shortcut = find<HTMLSelectElement>("#sel-hotkey-preset");
   const login = find<HTMLInputElement>("#chk-login");
   const keymap = find<HTMLInputElement>("#chk-keymap");
+  const mode = find<HTMLSelectElement>("#update-mode");
+  const check = find<HTMLButtonElement>("#check-updates");
   const themeButtons = container.querySelectorAll<HTMLButtonElement>("[data-theme]");
 
   function syncKeymap(status: Status) {
@@ -100,8 +110,22 @@ export async function renderOverview(
     find("#mapping-info").textContent = info;
   }
 
+  function syncUpdates(prefs: OverviewState["updates"]) {
+    state.updates = prefs;
+    mode.value = prefs.mode;
+    const current = state.version ? "当前版本 v" + state.version : "开发版";
+    const last = prefs.lastCheck ? " · 上次检查 " + prefs.lastCheck : "";
+    find("#update-status").textContent = prefs.available
+      ? `${current} · 新版本 v${prefs.available} 可用`
+      : current + last;
+    check.textContent = prefs.available ? "查看更新" : "检查更新";
+    check.classList.toggle("btn-primary", Boolean(prefs.available));
+    check.classList.toggle("btn-subtle", !prefs.available);
+  }
+
   function syncSettings() {
     syncChrome(state);
+    syncUpdates(state.updates);
     syncKeymap(state.keymapStatus);
     login.checked = state.openAtLogin;
     shortcut.value = state.paletteShortcut;
@@ -125,6 +149,7 @@ export async function renderOverview(
 
   const off = events.keymapChanged.on(syncKeymap);
   signal.addEventListener("abort", off, { once: true });
+  signal.addEventListener("abort", events.updatesChanged.on(syncUpdates), { once: true });
   syncSettings();
 
   // Keep controls mounted so a settings change preserves scroll and keyboard focus.
@@ -155,6 +180,11 @@ export async function renderOverview(
   find("#retry-capture-key").onclick = () => save(() => AppService.updateCaptureShortcut(state.captureShortcut));
   shortcut.onchange = () => save(() => AppService.updatePaletteShortcut(shortcut.value));
   login.onchange = () => save(() => AppService.setOpenAtLogin(login.checked));
+  check.onclick = () => void AppService.checkForUpdates().catch(err => showToast(String(err), "error"));
+  mode.onchange = () => save(async () => {
+    const updates = await AppService.setUpdateMode(mode.value);
+    return { ...state, updates };
+  });
   keymap.onchange = () => save(async () => {
     const { status } = await KeymapService.setEnabled(keymap.checked);
     return { ...state, keymapStatus: status };

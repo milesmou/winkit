@@ -228,28 +228,34 @@ func drawCursor(dc uintptr, origin image.Point) {
 
 // Keep controls outside the selected area whenever possible. For full-screen
 // recording Windows 10 2004+ can exclude the controller from desktop captures.
-func Controller(hwnd uintptr, desktop, area image.Rectangle) error {
-	desktop = BestMonitor(desktop, area)
-	dpi := 96
-	if getDPI.Find() == nil {
-		v, _, _ := getDPI.Call(hwnd)
-		if v > 0 {
-			dpi = int(v)
-		}
+func Controller(hwnd uintptr, desktop, area image.Rectangle, scroll bool) (bool, error) {
+	protected := false
+	if windows.RtlGetVersion().BuildNumber >= 19041 {
+		ok, _, _ := setAffinity.Call(hwnd, 0x11)
+		protected = ok != 0
 	}
-	w, h := min(desktop.Dx(), 428*dpi/96), min(desktop.Dy(), 62*dpi/96)
+	desktop = BestMonitor(desktop, area)
+	dpi := windowDPI(hwnd)
+	width, height := 456, 64
+	if scroll {
+		width, height = 250, 416
+	}
+	w, h := min(desktop.Dx(), width*dpi/96), min(desktop.Dy(), height*dpi/96)
 	x := max(desktop.Min.X, min(area.Max.X-w, desktop.Max.X-w))
 	y := max(desktop.Min.Y, min(area.Min.Y, desktop.Max.Y-h))
-	for _, p := range []image.Point{{x, area.Min.Y - h - 8}, {x, area.Max.Y + 8}, {area.Max.X + 8, y}, {area.Min.X - w - 8, y}} {
+	beside := []image.Point{{area.Max.X + 10, y}, {area.Min.X - w - 10, y}}
+	below := []image.Point{{x, area.Max.Y + 10}, {x, area.Min.Y - h - 10}}
+	if !scroll {
+		beside, below = below, beside
+	}
+	for _, p := range append(beside, below...) {
 		r := image.Rect(p.X, p.Y, p.X+w, p.Y+h)
 		if r.In(desktop) {
-			return Place(hwnd, r)
+			return protected, Place(hwnd, r)
 		}
 	}
-	if windows.RtlGetVersion().BuildNumber >= 19041 {
-		if ok, _, _ := setAffinity.Call(hwnd, 0x11); ok != 0 {
-			return Place(hwnd, image.Rect(x, y, x+w, y+h))
-		}
+	if protected {
+		return true, Place(hwnd, image.Rect(x, y, x+w, y+h))
 	}
-	return errors.New("请在选区旁留出控制条空间后重试")
+	return false, errors.New("请在选区旁留出控制条空间后重试")
 }

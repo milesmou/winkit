@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater"
 	"golang.org/x/sys/windows"
 
 	"winkit/internal/config"
@@ -37,22 +38,23 @@ type NavPayload struct {
 
 // OverviewState summarizes the overall WinKit runtime & configuration state.
 type OverviewState struct {
-	Version               string        `json:"version"`
-	GoVersion             string        `json:"goVersion"`
-	IsAdmin               bool          `json:"isAdmin"`
-	OpenAtLogin           bool          `json:"openAtLogin"`
-	CaptureShortcut       string        `json:"captureShortcut"`
-	CaptureShortcutActive bool          `json:"captureShortcutActive"`
-	PaletteShortcut       string        `json:"paletteShortcut"`
-	ActiveShortcut        string        `json:"activeShortcut"`
-	ShortcutActive        bool          `json:"shortcutActive"`
-	ShortcutError         string        `json:"shortcutError,omitempty"`
-	Theme                 string        `json:"theme"`
-	IndexedApps           int           `json:"indexedApps"`
-	KeymapStatus          keymap.Status `json:"keymapStatus"`
-	DataDir               string        `json:"dataDir"`
-	ShowSystemApps        bool          `json:"showSystemApps"`
-	TrashLeftovers        bool          `json:"trashLeftovers"`
+	Version               string            `json:"version"`
+	Updates               UpdatePreferences `json:"updates"`
+	GoVersion             string            `json:"goVersion"`
+	IsAdmin               bool              `json:"isAdmin"`
+	OpenAtLogin           bool              `json:"openAtLogin"`
+	CaptureShortcut       string            `json:"captureShortcut"`
+	CaptureShortcutActive bool              `json:"captureShortcutActive"`
+	PaletteShortcut       string            `json:"paletteShortcut"`
+	ActiveShortcut        string            `json:"activeShortcut"`
+	ShortcutActive        bool              `json:"shortcutActive"`
+	ShortcutError         string            `json:"shortcutError,omitempty"`
+	Theme                 string            `json:"theme"`
+	IndexedApps           int               `json:"indexedApps"`
+	KeymapStatus          keymap.Status     `json:"keymapStatus"`
+	DataDir               string            `json:"dataDir"`
+	ShowSystemApps        bool              `json:"showSystemApps"`
+	TrashLeftovers        bool              `json:"trashLeftovers"`
 }
 
 // KeymapState bundles engine status and all configured remap rules.
@@ -64,9 +66,10 @@ type KeymapState struct {
 
 // Events emitted from Go to frontend pages.
 var (
-	PaletteOpened = mygo.NewEvent[bool]("palette:opened")
-	NavigateTab   = mygo.NewEvent[NavPayload]("nav:tab")
-	KeymapChanged = mygo.NewEvent[keymap.Status]("keymap:changed")
+	PaletteOpened  = mygo.NewEvent[bool]("palette:opened")
+	NavigateTab    = mygo.NewEvent[NavPayload]("nav:tab")
+	KeymapChanged  = mygo.NewEvent[keymap.Status]("keymap:changed")
+	UpdatesChanged = mygo.NewEvent[UpdatePreferences]("updates:changed")
 )
 
 type winKitApp struct {
@@ -110,7 +113,8 @@ func (AppService) GetOverview() OverviewState {
 	}
 
 	return OverviewState{
-		Version:               "0.1.0",
+		Version:               mygo.App.Version(),
+		Updates:               updatePreferences(),
 		GoVersion:             runtime.Version(),
 		IsAdmin:               sysutil.IsElevated(),
 		OpenAtLogin:           mygo.App.OpenAtLogin(),
@@ -705,6 +709,11 @@ func (a *winKitApp) ready(relaunched bool) {
 		log.Printf("截图快捷键注册失败: %v", err)
 	}
 	a.setupTray()
+	updater.OnChange(func() {
+		if !a.quitting && !a.mainWin.IsDestroyed() {
+			_ = UpdatesChanged.Emit(a.mainWin, updatePreferences())
+		}
+	})
 	if relaunched {
 		a.openMainWindow("", "")
 	}
@@ -875,7 +884,7 @@ func (a *winKitApp) syncTrayMenu() {
 			},
 		})
 	}
-	items = append(items, mygo.Separator(), &mygo.MenuItem{Label: "退出 WinKit", Role: mygo.RoleQuit})
+	items = append(items, mygo.Separator(), updater.MenuItem(), &mygo.MenuItem{Label: "退出 WinKit", Role: mygo.RoleQuit})
 
 	a.trayMenu = mygo.NewMenu(items)
 	a.tray.SetMenu(a.trayMenu)
@@ -988,7 +997,19 @@ func claimInstance(args []string) (primary, relaunched bool) {
 
 func main() {
 	mygo.App.SetName("WinKit")
+	mygo.Use(updater.New(updater.Options{
+		Language: "zh-Hans",
+		Strings: map[string]updater.Strings{
+			"zh-Hans": {CheckError: "无法获取 WinKit 更新清单，请检查 GitHub 连接或稍后重试。"},
+		},
+	}))
 	mygo.Bind(AppService{})
+	if err := mygo.Protocol.HandleFunc("winkitclip", serveRecording); err != nil {
+		log.Fatal(err)
+	}
+	if err := mygo.Protocol.HandleFunc("winkitmodel", serveModel); err != nil {
+		log.Fatal(err)
+	}
 	mygo.Bind(CaptureService{})
 	mygo.Bind(PaletteService{})
 	mygo.Bind(KeymapService{})

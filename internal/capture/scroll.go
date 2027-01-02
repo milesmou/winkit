@@ -3,6 +3,7 @@ package capture
 import (
 	"errors"
 	"image"
+	"time"
 )
 
 // Scroll keeps a single contiguous output and the last accepted viewport.
@@ -95,4 +96,52 @@ func displacement(a, b *image.RGBA) int {
 		}
 	}
 	return best
+}
+
+// Preview downsamples the whole stitched image without allocating another
+// full-size bitmap. Keep the aspect ratio even as the strip grows.
+func (s *Scroll) Preview() *image.RGBA {
+	src := s.Image
+	w, h := src.Rect.Dx(), src.Rect.Dy()
+	factor := max(1, float64(w)/414, float64(h)/448)
+	thumb := image.NewRGBA(image.Rect(0, 0, max(1, int(float64(w)/factor)), max(1, int(float64(h)/factor))))
+	for y := 0; y < thumb.Rect.Dy(); y++ {
+		row := y * h / thumb.Rect.Dy()
+		for x := 0; x < thumb.Rect.Dx(); x++ {
+			thumb.SetRGBA(x, y, src.RGBAAt(x*w/thumb.Rect.Dx(), row))
+		}
+	}
+	return thumb
+}
+
+// Step waits for the previous scroll to settle. Stop when repeated notches
+// add no content, or the images cannot be safely aligned.
+type AutoScroll struct {
+	next            time.Time
+	height, stalled int
+	Target          WheelTarget
+}
+
+func (a *AutoScroll) Step(now time.Time, height int, send func() (bool, error)) (string, bool) {
+	if now.Before(a.next) {
+		return "", true
+	}
+	if a.height == height && a.stalled >= 3 {
+		return "页面未移动，已停止自动滚动", false
+	}
+	sent, err := send()
+	if err != nil {
+		return err.Error(), false
+	}
+	if !sent {
+		return "移入选区滚动，移出暂停", true
+	}
+	if height == a.height {
+		a.stalled++
+	} else {
+		a.stalled = 0
+	}
+	a.height = height
+	a.next = now.Add(420 * time.Millisecond)
+	return "", true
 }

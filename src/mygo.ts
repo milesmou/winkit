@@ -33,7 +33,12 @@ export interface CaptureFrame {
 }
 
 export interface CaptureProgress {
+  movable: boolean;
   height: number;
+  preview?: string;
+  stopAuto?: boolean;
+  elapsed: number;
+  paused: boolean;
   hint: string;
 }
 
@@ -107,6 +112,14 @@ export interface LeftoverItem {
 
 export type LeftoverKind = string;
 
+export interface ModelProgress {
+  done: number;
+  total: number;
+  state: string;
+  source: string;
+  error: string;
+}
+
 /** NavPayload instructs the main window to switch to a specific tab and optional search filter. */
 export interface NavPayload {
   tab: string;
@@ -116,6 +129,7 @@ export interface NavPayload {
 /** OverviewState summarizes the overall WinKit runtime & configuration state. */
 export interface OverviewState {
   version: string;
+  updates: UpdatePreferences;
   goVersion: string;
   isAdmin: boolean;
   openAtLogin: boolean;
@@ -188,10 +202,18 @@ export interface Status {
   lastError?: string;
 }
 
+/** MyGo persists the schedule, skipped version and install preference in updater.json. */
+export interface UpdatePreferences {
+  mode: string;
+  available: string;
+  lastCheck: string;
+}
+
 // ---- Services ----
 
 /** AppService exposes general WinKit controls, settings, and window navigation. */
 export const AppService = {
+  checkForUpdates: bind<[], void>("AppService.CheckForUpdates", () => []),
   /** GetOverview returns live status and configuration for the Overview dashboard. */
   getOverview: bind<[], OverviewState>("AppService.GetOverview", () => []),
   /** HidePalette hides the floating Command Palette panel. */
@@ -208,6 +230,7 @@ export const AppService = {
   setTheme: bind<[string], OverviewState>("AppService.SetTheme", (theme: string) => [theme]),
   /** SetUninstallerPrefs updates uninstaller preference flags. */
   setUninstallerPrefs: bind<[boolean, boolean], OverviewState>("AppService.SetUninstallerPrefs", (showSystem: boolean, trashLeftovers: boolean) => [showSystem, trashLeftovers]),
+  setUpdateMode: bind<[string], UpdatePreferences>("AppService.SetUpdateMode", (mode: string) => [mode]),
   /** ShowMainWindow brings the main WinKit window to front on the requested tab. */
   showMainWindow: bind<[string, string], void>("AppService.ShowMainWindow", (tab: string, search: string) => [tab, search]),
   /**
@@ -221,18 +244,28 @@ export const AppService = {
 
 export const CaptureService = {
   begin: bind<[Region, string], void>("CaptureService.Begin", (region: Region, format: string) => [region, format]),
+  cancelModel: bind<[], void>("CaptureService.CancelModel", () => []),
   close: bind<[], void>("CaptureService.Close", () => []),
   copyText: bind<[string], void>("CaptureService.CopyText", (text: string) => [text]),
   export: bind<[string, boolean], boolean>("CaptureService.Export", (encoded: string, save: boolean) => [encoded, save]),
+  /**
+   * Keep quick export in Go so a large stitched image never needs to take a
+   * round trip through WebView2. Canceling the save dialog keeps the session.
+   */
+  exportScroll: bind<[boolean], boolean>("CaptureService.ExportScroll", (save: boolean) => [save]),
+  finishRecording: bind<[], number>("CaptureService.FinishRecording", () => []),
   finishScroll: bind<[], string>("CaptureService.FinishScroll", () => []),
   frame: bind<[], CaptureFrame>("CaptureService.Frame", () => []),
+  pauseRecording: bind<[boolean], void>("CaptureService.PauseRecording", (paused: boolean) => [paused]),
   recognize: bind<[string], string>("CaptureService.Recognize", (encoded: string) => [encoded]),
+  reset: bind<[], void>("CaptureService.Reset", () => []),
   saveRecording: bind<[], boolean>("CaptureService.SaveRecording", () => []),
   show: bind<[], void>("CaptureService.Show", () => []),
   /** Start is used by the sidebar. Hide the main window only for that entry point. */
   start: bind<[], void>("CaptureService.Start", () => []),
-  tick: bind<[], CaptureProgress>("CaptureService.Tick", () => []),
-  translate: bind<[string], string>("CaptureService.Translate", (text: string) => [text]),
+  startRecording: bind<[number, boolean], void>("CaptureService.StartRecording", (fps: number, cursor: boolean) => [fps, cursor]),
+  tick: bind<[boolean], CaptureProgress>("CaptureService.Tick", (auto: boolean) => [auto]),
+  translationModel: bind<[boolean], ModelProgress>("CaptureService.TranslationModel", (start: boolean) => [start]),
 } as const;
 
 /** PaletteService powers the floating Command Palette panel. */
@@ -314,4 +347,5 @@ export const events = {
   paletteOpened: event<boolean>("palette:opened"),
   navTab: event<NavPayload>("nav:tab"),
   keymapChanged: event<Status>("keymap:changed"),
+  updatesChanged: event<UpdatePreferences>("updates:changed"),
 } as const;

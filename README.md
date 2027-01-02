@@ -16,9 +16,17 @@ WinKit 是一个常驻系统托盘的 Windows 工具箱，使用 Go、MyGo、Typ
 按 `Ctrl+Alt+A` 开始截图，也可从侧栏、托盘或命令面板打开「截图与录屏」。在「概览 → 常用设置 → 截图快捷键」中直接按下新组合键，或用鼠标选择按键并保存。此快捷键独立于键盘映射开关。若快捷键被其他程序占用，可释放后点击「重试」，或改用其他组合键。
 
 - 拖动框选，或单击选取窗口。拖动边角调整范围，`Ctrl+A` 选择整个虚拟桌面。用矩形、箭头、画笔、文字和马赛克标注，`Ctrl+Z` 撤销，`Enter` 或 `Ctrl+C` 复制，`Ctrl+S` 保存 PNG，`Esc` 退出。
-- 长截图和录制从原窗口读取画面，请在添加标注前选择。选区最小为 64 × 64 像素。长截图时，把鼠标放在原页面上缓慢向下滚动，保留相邻画面的重叠部分。出现未对齐提示时稍微往回滚。拼接完成后可标注并导出。长图上限为 30000 像素高或 128 MiB 未压缩像素数据，重复图案、视频或动态广告可能影响对齐。
-- 选择 MP4 或 GIF 即开始录制选区和鼠标指针，不含声音。停止后选择保存位置，取消保存对话框后可再次另存为。MP4 使用 Windows Media Foundation 的 H.264 编码器，奇数边长向内裁掉一像素。正常关闭后清理临时录制文件。
-- 点击「翻译」调用 Windows 英语 OCR 在本机识别。核对英文并点击「联网翻译」后，仅将文本发送给 MyMemory 翻译成简体中文。请勿提交敏感文字。联网翻译受第三方服务可用性和额度限制。
+- 在添加标注前选择「长截图」或「录屏」。两种模式从原窗口读取画面，最小选区为 64 × 64 像素。蓝框标出采集范围。系统支持排除控制条时，可以拖动长截图标题栏或录屏计时区。
+- **长截图**　缓慢向下滚动，或点击「自动滚动」后将鼠标移入选区。移出选区暂停，移回继续。侧边缩略图的绿框表示最新拼接的区域。若对齐失败，往回滚一点再试。可直接复制、保存 PNG 或进入编辑。部分应用不响应自动滚动，请改用手动滚动。重复图案、视频和动态广告可能影响拼接。上限为 30000 像素高或 128 MiB 未压缩像素数据。
+- **录屏**　选择 MP4 或 GIF、帧率、倒计时和是否显示鼠标，点击「开始录制」。默认倒计时 3 秒，可跳过。录制不含声音，暂停期间的画面与时间不计入成片。停止后可回放、保存或确认重录。取消保存仍保留预览。正常退出后清理临时文件。MP4 使用 Windows Media Foundation 的 H.264 编码器，奇数边长向内裁掉一像素。
+- **离线翻译**　框选英文，点击「翻译」。Windows 英语 OCR 在本机识别文字，随后自动翻译成中文。可修改原文重新翻译，也可分别复制原文和译文。若缺少英语 OCR，请在 Windows 语言选项中安装英语的光学字符识别功能。
+- 首次使用会自动下载约 120 MB 的英译中模型，优先使用魔搭 ModelScope，失败或连续 20 秒无进度时自动切换至 Hugging Face。翻译框会显示当前下载源与进度。关闭可暂停，下次会尝试续传。两处下载使用同一份 SHA-256 校验清单。模型保存在 `%LOCALAPPDATA%\WinKit\models\opus-mt-en-zh`，缓存完整时可断网使用。截图和文字均不上传，下载失败时不会切换到在线翻译。
+
+## 应用更新
+
+在「概览 → 常用设置 → 应用更新」选择仅手动检查、自动检查（默认）或自动下载并安装。也可以点击左下角版本号，或在托盘菜单中选择「检查更新」。自动检查会在启动约 10 秒后执行，持续运行时每天检查一次。发现新版本时可查看更新说明、安装、稍后提醒或跳过。自动安装完成后下次启动生效。
+
+正式构建通过 MyGo 从 [GitHub Releases](https://github.com/milesmou/winkit/releases) 获取更新清单并验证更新包签名。更新需要安装目录可写。开发模式不自行更新。首个正式版本发布前没有在线清单，手动检查可能提示无法获取更新。尚未集成更新功能的旧版本需要先手动升级一次。
 
 ## 本地开发
 
@@ -42,6 +50,14 @@ npm run build
 
 构建产物位于 `build/` 下对应平台的目录。使用便携版时，请将 `WinKit.exe` 和同目录资源一起保留，旧版本已使用的透明图标仍依赖 `winkit-transparent.ico`。
 
+### 发布签名更新
+
+1. 在 `mygo.config.ts` 提升版本号，并在 `CHANGELOG.md` 中添加对应的版本章节。首次发布可直接使用当前版本。将改动和工作流推送到 `main`。
+2. 在 GitHub Actions 手动运行「WinKit 签名发布草稿」。工作流使用仓库 Secret `MYGO_UPDATER_PRIVATE_KEY` 签名，创建对应提交的草稿。不会覆盖已有发布。
+3. 核对安装程序、`update-windows-amd64.json`、归档和可选的增量包。发布草稿并设为最新正式版后，低版本客户端才能收到更新。
+
+本地用 `npm run build:update` 生成签名更新包。优先使用 `MYGO_UPDATER_PRIVATE_KEY`，否则使用 `%APPDATA%\mygo\update-keys\winkit\mygo-update.key`。私钥须妥善备份，不能提交至仓库。客户端只信任构建时写入的公钥，换密钥会影响旧客户端更新。普通开发构建无需私钥。
+
 ## 使用注意
 
 部分设置需要管理员权限，也可能受 Windows 版本、已安装组件或组织策略限制。修改 Explorer 设置后，部分效果需重启资源管理器才能看到，请先完成文件操作。
@@ -51,3 +67,5 @@ npm run build
 ## 第三方组件
 
 拼音检索使用 [go-pinyin](https://github.com/mozillazg/go-pinyin)，其许可见 [go-pinyin-LICENSE.txt](resources/go-pinyin-LICENSE.txt)。
+
+离线翻译使用 [Transformers.js](https://github.com/huggingface/transformers.js)、[ONNX Runtime Web](https://github.com/microsoft/onnxruntime) 和 [OPUS-MT 英译中量化模型](https://huggingface.co/Xenova/opus-mt-en-zh)（原始模型为 [Helsinki-NLP/opus-mt-en-zh](https://huggingface.co/Helsinki-NLP/opus-mt-en-zh)）。许可见 [translation-LICENSE.txt](resources/translation-LICENSE.txt)。

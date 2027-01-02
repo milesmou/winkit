@@ -1,0 +1,54 @@
+name: WinKit 签名发布草稿
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: winkit-release
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: go test ./...
+      - name: 构建并签名
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: |
+          if (-not $env:MYGO_UPDATER_PRIVATE_KEY) { throw "缺少 MyGo 更新签名密钥" }
+          npm run build:update -- -o build/release
+      - name: 创建 GitHub Release 草稿
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dir = "build/release/windows-amd64"
+          $manifest = Get-Content "$dir/update-windows-amd64.json" -Raw | ConvertFrom-Json
+          if (!$manifest.signature -or !$manifest.version) { throw "缺少签名更新清单" }
+          $tag = "v" + $manifest.version
+          $manifest.notes | Set-Content build/release/notes.md -Encoding utf8
+          $files = @(Get-ChildItem $dir -File | Where-Object {
+            $_.Name -like "winkit-setup-*.exe" -or $_.Name -like "*.tar.gz" -or
+            $_.Name -like "*.delta" -or $_.Name -in "install.ps1","update-windows-amd64.json"
+          } | Select-Object -ExpandProperty FullName)
+          $files += "build/release/SHA256SUMS"
+          gh release create $tag --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --draft --title "WinKit $tag" --notes-file build/release/notes.md @files

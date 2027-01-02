@@ -38,7 +38,7 @@ function mountMainShell(root: HTMLElement) {
         <button class="nav-item" id="btn-open-datadir">${icons.folder}配置与备份</button>
         <footer class="nav-footer">
           <span class="status-dot"></span>托盘运行中
-          <span id="version"></span>
+          <button id="version" title="检查更新" aria-label="检查 WinKit 更新"></button>
         </footer>
       </aside>
       <main class="content-pane"></main>
@@ -49,14 +49,21 @@ function mountMainShell(root: HTMLElement) {
   const kmBadge = root.querySelector<HTMLElement>("#nav-km-badge")!;
   const folder = root.querySelector<HTMLButtonElement>("#btn-open-datadir")!;
   const launcher = root.querySelector<HTMLButtonElement>("#tb-open-palette")!;
+  const version = root.querySelector<HTMLButtonElement>("#version")!;
   let page = new AbortController();
+
+  function syncUpdateBadge({ available }: OverviewState["updates"]) {
+    version.title = available ? `查看 WinKit v${available} 更新` : "检查更新";
+    version.classList.toggle("has-update", Boolean(available));
+  }
 
   function syncChrome(state: OverviewState) {
     root.querySelector<HTMLButtonElement>("#tb-capture")!.title = state.captureShortcutActive
       ? state.captureShortcut : "可在概览中设置截图快捷键";
     launcher.title = state.activeShortcut || "快捷键未注册";
     folder.title = "打开配置与注册表备份目录\n" + state.dataDir;
-    root.querySelector("#version")!.textContent = "v" + state.version;
+    version.textContent = state.version ? "v" + state.version : "开发版";
+    syncUpdateBadge(state.updates);
     kmBadge.hidden = !state.keymapStatus.enabled;
   }
 
@@ -83,6 +90,8 @@ function mountMainShell(root: HTMLElement) {
   root.querySelector<HTMLButtonElement>("#tb-capture")!.onclick = () => void CaptureService.start().catch(err => showToast(String(err), "error"));
   launcher.onclick = () => void AppService.openPalette().catch(err => showToast(String(err), "error"));
   folder.onclick = () => void AppService.openDataDir().catch(err => showToast(String(err), "error"));
+  version.onclick = () => void AppService.checkForUpdates().catch(err => showToast(String(err), "error"));
+  events.updatesChanged.on(syncUpdateBadge);
   events.navTab.on(({ tab, search }) => switchTab(tab, search));
   events.keymapChanged.on(status => { kmBadge.hidden = !status.enabled; });
   if (new URLSearchParams(location.search).get("tab") === "optimization") {
