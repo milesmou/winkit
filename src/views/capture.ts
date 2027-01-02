@@ -251,17 +251,18 @@ export async function mountCapture(root: HTMLElement) {
       h = r.h * sy;
     box.classList.toggle("preview", !selection);
     Object.assign(box.style, { left: x + "px", top: y + "px", width: w + "px", height: h + "px" });
-    el(".cap-region span").textContent = `${r.w} × ${r.h}`;
-    el(".cap-region span").style.top = y < topEdge + 32 ? "8px" : "-30px";
+    const label = el(".cap-region span");
+    const size = `${r.w} × ${r.h}`;
+    if (label.textContent !== size) label.textContent = size;
+    label.style.top = (y < topEdge + 32 ? topEdge + 8 - Math.min(y,topEdge) : -30) + "px";
+    label.style.left = (left + clamp(x-left, right-left-label.offsetWidth-4) - x) + "px";
     if (bar.hidden) return;
     const pad = 10;
-    const positionY =
-      y + h + bar.offsetHeight + pad * 2 < bottom
-        ? y + h + pad
-        : y > topEdge + bar.offsetHeight + pad * 2
-          ? y - bar.offsetHeight - pad
-          : bottom - bar.offsetHeight - pad;
-    bar.style.top = (long ? pad : Math.max(positionY, topEdge + pad)) + "px";
+    const positionY = y + h + bar.offsetHeight + pad * 2 < bottom
+      ? y + h + pad
+      : Math.min(y, bottom) - bar.offsetHeight - pad;
+    const barTop = positionY >= topEdge + pad ? positionY : bottom - bar.offsetHeight - pad;
+    bar.style.top = (long ? pad : Math.max(barTop, topEdge + pad)) + "px";
     bar.style.left =
       (long
         ? (innerWidth - bar.offsetWidth) / 2

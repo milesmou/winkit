@@ -13,7 +13,6 @@ export const icons = {
   next: svg(`<path d="M5 5v14l11-7zM19 5v14"/>`),
   stop: svg(`<rect x="5" y="5" width="14" height="14" rx="2"/>`),
   grid: svg(`<rect x="3" y="3" width="7" height="7" rx="1.6"/><rect x="14" y="3" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/>`),
-  terminalBox: svg(`<rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/>`),
   package: svg(`<path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5v3"/>`),
   external: svg(`<path d="M6 18 18 6M6 6h12v12"/>`),
   chevron: svg(`<path d="m9 6 6 6-6 6"/>`),

@@ -1,33 +1,33 @@
+import { IconCache } from "../components/iconCache";
 import { escHtml } from "../components/ui";
-import { AppService, PaletteService, events, type ResultItem } from "../mygo";
+import { AppService, PaletteService, events, type ResultItem, type SearchResult } from "../mygo";
 import { iconByName, icons } from "../components/icons";
 
-const iconCache = new Map<string, string>();
+const iconCache = new IconCache<string>();
 
 export function mountPalette(root: HTMLElement) {
   let results: ResultItem[] = [];
   let selected = 0;
-  let pendingSearch: Promise<ResultItem[]> | null = null;
+  let pendingSearch: Promise<SearchResult> | null = null;
   let executeWhenReady = false;
+  let launching = false;
+  let loading = false;
+  let failure = "";
 
   root.innerHTML = `
     <div class="palette-shell">
       <div class="palette-search-bar">
         ${icons.search}
-        <input id="pal-input" class="palette-input" type="text" role="combobox" aria-label="搜索应用或命令" aria-expanded="true" aria-controls="pal-list" placeholder="搜索应用、命令或计算…" autocomplete="off" spellcheck="false" />
+        <input id="pal-input" class="palette-input" type="text" role="combobox" aria-label="搜索应用" aria-expanded="true" aria-controls="pal-list" placeholder="搜索应用，支持全拼和首字母" autocomplete="off" spellcheck="false" />
         <button class="kbd" id="pal-escape" title="清空搜索或关闭面板">Esc</button>
       </div>
       <div class="palette-caption">
-        <span id="pal-heading">快速启动</span><span id="pal-hint">支持全拼和首字母</span>
+        <span id="pal-heading">常用应用</span><span id="pal-hint" role="status"></span><button id="pal-retry" class="btn btn-subtle" title="刷新应用列表 (F5)" hidden>重新加载</button>
       </div>
       <div id="pal-list" class="palette-list" role="listbox" aria-label="搜索结果"></div>
       <div class="palette-footer">
-        <div class="palette-tools">
-          <button data-prefix=">">${icons.terminalBox}系统命令</button>
-          <button data-prefix="卸载 ">${icons.package}卸载搜索</button>
-          <button data-prefix="=">${icons.calculator}计算器</button>
-        </div>
-        <span class="palette-keys"><kbd class="kbd">↑</kbd><kbd class="kbd">↓</kbd>选择<kbd class="kbd">Enter</kbd>执行</span>
+        <span class="palette-keys"><kbd class="kbd">Shift</kbd>+<kbd class="kbd">F10</kbd>更多操作</span>
+        <span class="palette-keys"><kbd class="kbd">↑</kbd><kbd class="kbd">↓</kbd>选择<kbd class="kbd">Enter</kbd>打开</span>
       </div>
     </div>
   `;
@@ -44,25 +44,23 @@ export function mountPalette(root: HTMLElement) {
   const closeMenu = () => {menu.hidden = true; menuRevision++;};
   const heading = root.querySelector<HTMLElement>("#pal-heading")!;
   const hint = root.querySelector<HTMLElement>("#pal-hint")!;
-  const tools = root.querySelectorAll<HTMLButtonElement>("[data-prefix]");
 
+  const retry = root.querySelector<HTMLButtonElement>("#pal-retry")!;
+  const pendingIcons = new Set<string>();
   function hydrateIcons(items: ResultItem[]) {
-    for (const item of items) {
-      if (!item.iconKey) continue;
-      const key = item.iconKey;
-      if (iconCache.has(key)) continue;
-      if (iconCache.size >= 256) iconCache.clear();
-      iconCache.set(key, ""); // mark in-flight
-      PaletteService.getIcon(key)
-        .then((uri) => {
-          iconCache.set(key, uri || "");
-          if (!uri) return;
-          const imgSlot = listEl.querySelector<HTMLElement>(`[data-icon-key="${CSS.escape(key)}"]`);
-          if (imgSlot) {
-            imgSlot.innerHTML = `<img src="${uri}" alt="" />`;
-          }
-        })
-        .catch(() => iconCache.delete(key));
+    for (const {iconKey:key} of items) {
+      if (!key || iconCache.get(key) || pendingIcons.has(key)) continue;
+      pendingIcons.add(key);
+      void PaletteService.getIcon(key).then(uri => {
+        if (!uri) return;
+        iconCache.set(key,uri);
+        for (const slot of listEl.querySelectorAll<HTMLElement>(`[data-icon-key="${CSS.escape(key)}"]`)) {
+          const img = new Image();
+          img.src = uri;
+          img.alt = "";
+          slot.replaceChildren(img);
+        }
+      }).catch(() => {}).finally(() => pendingIcons.delete(key));
     }
   }
 
@@ -77,8 +75,8 @@ export function mountPalette(root: HTMLElement) {
   function renderList() {
     listEl.scrollTop = 0;
     if (results.length === 0) {
-      if (input.value.startsWith("=")) showHint(icons.calculator, "输入算式，例如 = 24 * 7，按 Enter 复制结果");
-      else showHint(icons.search, "未找到匹配的应用或命令");
+      showHint(icons.search, failure || (loading ? "正在加载应用列表…" :
+        input.value.trim() ? "未找到匹配的应用" : "暂无可用应用，按 F5 刷新"));
       return;
     }
     if (selected >= results.length) selected = results.length - 1;
@@ -90,24 +88,16 @@ export function mountPalette(root: HTMLElement) {
         const iconMarkup = cached
           ? `<img src="${cached}" alt="" />`
           : iconByName(item.iconName);
-        const titleHtml =
-          item.kind === "calc"
-            ? `<div class="palette-calc-val">= ${escHtml(item.title)}</div>`
-            : `<div class="palette-title">${escHtml(item.title)}</div>`;
-        const action = item.kind === "calc" ? "复制" : (item.kind === "system" || item.payload?.startsWith("action:")) ? "执行" : "打开";
-        // Keep technical launch paths available on hover without displaying shell IDs.
-        const subtitle = item.kind === "app" ? "" : item.subtitle;
         return `
           <div title="${escHtml(item.subtitle)}" class="palette-row ${i === selected ? "selected" : ""}" data-idx="${i}" id="result-${i}" role="option" aria-selected="${i === selected}">
             <div class="palette-icon" ${item.iconKey ? `data-icon-key="${escHtml(item.iconKey)}"` : ""}>
               ${iconMarkup}
             </div>
             <div class="palette-text">
-              ${titleHtml}
-              ${subtitle ? `<div class="palette-sub">${escHtml(subtitle)}</div>` : ""}
+              <div class="palette-title">${escHtml(item.title)}</div>
             </div>
             ${item.pinned ? `<span class="pal-tag">${icons.pin}已固定</span>` : item.recent ? `<span class="pal-tag">最近</span>` : ""}
-            <span class="palette-action" aria-hidden="true">${action}
+            <span class="palette-action" aria-hidden="true">打开
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4v8H4m4-4-4 4 4 4"/></svg>
             </span>
           </div>
@@ -137,41 +127,57 @@ export function mountPalette(root: HTMLElement) {
   async function runSearch(q: string) {
     closeMenu();
     executeWhenReady = false;
-    const tool = Array.from(tools).find(btn => q.startsWith(btn.dataset.prefix!));
-    tools.forEach(btn => btn.setAttribute("aria-pressed", String(btn === tool)));
-    heading.textContent = tool?.textContent || (q.trim() ? "搜索结果" : "快速启动");
-    hint.textContent = tool ? "" : "支持全拼和首字母";
-    if (q === "卸载 " || q === "=") {
-      pendingSearch = null;
-      results = [];
-      if (q === "卸载 ") showHint(icons.package, "继续输入应用名称，按 Enter 在深度卸载器中搜索");
-      else renderList();
-      return;
-    }
+    heading.textContent = q.trim() ? "搜索结果" : "常用应用";
+    hint.textContent = hint.title = "";
+    retry.hidden = true;
     const request = PaletteService.search(q);
     pendingSearch = request;
     try {
-      const items = await request;
+      const response = await request;
       if (pendingSearch !== request) return;
-      results = items || [];
-      if (!q.trim() && results.some(i=>i.pinned || i.recent)) heading.textContent = "固定与最近使用";
-      if (results.some(i=>i.kind==="app")) hint.textContent = "右键查看更多操作";
+      results = (response.items || []).filter(item => item.kind === "app");
+      loading = response.loading;
+      failure = response.failed ? "应用列表加载失败" : "";
     } catch {
       if (pendingSearch !== request) return;
       results = [];
+      loading = false;
+      failure = "搜索失败，请重新加载";
     }
+    if (results.length) hint.textContent = failure ? "刷新失败，显示上次结果" : loading ? "正在刷新…" : "右键查看更多操作";
+    retry.hidden = !failure && (loading || !!results.length || !!q.trim());
     pendingSearch = null;
     selected = 0;
     renderList();
     if (executeWhenReady) void runSelected();
   }
 
+  async function refresh() {
+    input.focus();
+    retry.hidden = true;
+    try {
+      await PaletteService.refresh();
+      await runSearch(input.value);
+    } catch {
+      hint.textContent = "刷新失败，请重试";
+      retry.hidden = false;
+    }
+  }
+  retry.onclick = () => void refresh();
+
   async function runSelected() {
     const item = results[selected];
-    if (!item) return;
+    if (!item || launching || pendingSearch) return;
+    launching = true;
     try {
       await PaletteService.execute(item);
-    } catch(e) { hint.textContent=String(e).replace(/^CallError: /,""); }
+    } catch(e) {
+      if (results[selected] !== item) return;
+      hint.textContent = hint.title = String(e).replace(/^CallError: /,"");
+      retry.hidden = false;
+    } finally {
+      launching = false;
+    }
   }
 
   async function appMenu(i:number,x:number,y:number) {
@@ -200,7 +206,7 @@ export function mountPalette(root: HTMLElement) {
           await PaletteService.appAction(item.payload,action!);
           if (action === "copy") hint.textContent = "已复制路径";
           else if (action !== "admin" && action !== "reveal") await runSearch(input.value);
-        } catch(e) {hint.textContent=String(e).replace(/^CallError: /,"");}
+        } catch(e) {hint.textContent = hint.title = String(e).replace(/^CallError: /,"");}
       };
       menu.append(b);
     }
@@ -217,9 +223,13 @@ export function mountPalette(root: HTMLElement) {
   window.addEventListener("pointerdown",e=>{if(!menu.contains(e.target as Node)) closeMenu();});
   listEl.addEventListener("scroll",closeMenu);
   window.addEventListener("blur",closeMenu);
+  window.addEventListener("resize", () => {
+    closeMenu();
+    listEl.children[selected]?.scrollIntoView({ block: "nearest" });
+  });
   events.paletteIndexed.on(async ()=>{
     await pendingSearch?.catch(()=>{});
-    if (!pendingSearch && menu.hidden && document.hasFocus()) void runSearch(input.value);
+    if (!pendingSearch && menu.hidden) void runSearch(input.value);
   });
   input.addEventListener("input", () => {
     void runSearch(input.value);
@@ -252,6 +262,7 @@ export function mountPalette(root: HTMLElement) {
       }
       return;
     }
+    if (e.key === "F5") { e.preventDefault(); if (!e.repeat) void refresh(); return; }
     if (e.key==="ContextMenu" || (e.shiftKey && e.key==="F10")) {
       e.preventDefault();
       appMenu(selected,innerWidth/2,listEl.children[selected]?.getBoundingClientRect().top ?? 90);
@@ -287,14 +298,6 @@ export function mountPalette(root: HTMLElement) {
   }
 
   root.querySelector("#pal-escape")!.addEventListener("click", dismiss);
-  tools.forEach(btn => {
-    btn.onclick = () => {
-      input.value = btn.dataset.prefix!;
-      input.focus();
-      void runSearch(input.value);
-    };
-  });
-
   events.paletteOpened.on(() => {
     input.value = "";
     selected = 0;

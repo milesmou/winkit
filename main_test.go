@@ -90,7 +90,10 @@ func TestCaptureShortcut(t *testing.T) {
 	if cfg.CaptureShortcut != next || keys[def] != nil || keys[next] == nil || cfg.PaletteShortcut != "Alt+Q" || cfg.Theme != "dark" || cfg.KeymapEnabled {
 		t.Fatalf("settings after restart: %+v", cfg)
 	}
-	if err := os.Mkdir(path+".tmp", 0700); err != nil {
+	if err := os.Remove(path + ".bak"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path+".bak", 0700); err != nil {
 		t.Fatal(err)
 	}
 	if a.bindCaptureShortcut(def, keys) == nil || keys[def] != nil || keys[next] == nil || a.activeCapture != next || a.store.Get().CaptureShortcut != next {
@@ -267,5 +270,30 @@ func TestCleanRecordings(t *testing.T) {
 		if file.Name() == "recording-123.mp4" || file.Name() == "recording-461.gif" {
 			t.Fatal(file)
 		}
+	}
+}
+
+func TestFallbackPreservesCaptureAndFailedSave(t *testing.T) {
+	a := winKitApp{store: config.NewStore(t.TempDir())}
+	cfg, err := a.store.Update(func(s *config.Settings) { s.PaletteShortcut = "Alt+Q"; s.CaptureShortcut = "Alt+Space" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := testHotkeys{"Alt+Q": nil}
+	registerStartupShortcut(cfg.PaletteShortcut, func(sc string) error { return a.bindShortcut(sc, false, false, keys) })
+	if a.activeShortcut != "Alt+Shift+Space" || a.store.Get().PaletteShortcut != "Alt+Q" {
+		t.Fatal(a.activeShortcut)
+	}
+	if err := a.bindCaptureShortcut(cfg.CaptureShortcut, keys); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.bindCaptureShortcut("Shift+Alt+Space", keys); err == nil {
+		t.Fatal("fallback conflict")
+	}
+	if err := os.WriteFile(filepath.Join(a.store.Dir(), "settings.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.bindShortcut("Alt+K", false, true, keys); err == nil || keys["Alt+K"] != nil || keys["Alt+Shift+Space"] == nil {
+		t.Fatal(err, keys)
 	}
 }

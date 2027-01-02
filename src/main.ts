@@ -31,7 +31,7 @@ function mountMainShell(root: HTMLElement) {
         <nav aria-label="主导航">
           <button class="nav-item" data-tab="overview">${icons.grid}概览</button>
           <p class="nav-label">常用工具</p>
-          <button class="nav-item" id="tb-open-palette">${icons.terminalBox}命令面板${icons.external}</button>
+          <button class="nav-item" id="tb-open-palette">${icons.search}快速启动${icons.external}</button>
           <button class="nav-item" id="tb-capture">${icons.capture}截图与录屏${icons.external}</button>
           <button class="nav-item" data-tab="keymap">${icons.keyboard}键盘管理器<span id="nav-km-badge" class="status-dot" title="键盘映射已开启" hidden></span></button>
           <p class="nav-label">系统工具</p>
@@ -75,10 +75,15 @@ function mountMainShell(root: HTMLElement) {
     version.classList.toggle("has-update", Boolean(available));
   }
 
+  let noticeShown = false;
   function syncChrome(state: OverviewState) {
+    if (state.configNotice && !noticeShown) {
+      noticeShown = true;
+      showToast(state.configNotice, "info", 9000);
+    }
     root.querySelector<HTMLButtonElement>("#tb-capture")!.title = state.captureShortcutActive
       ? "截图与录屏 · " + state.captureShortcut : "请在设置中更换截图快捷键";
-    launcher.title = "命令面板 · " + (state.activeShortcut || "快捷键未注册");
+    launcher.title = "快速启动 · " + (state.activeShortcut || "快捷键未注册");
     version.textContent = state.version ? "v" + state.version : "开发版";
     syncUpdateBadge(state.updates);
     kmBadge.hidden = !state.keymapStatus.enabled;
@@ -138,7 +143,10 @@ function mountMainShell(root: HTMLElement) {
   const initial = params.get("tab");
   if (initial && initial !== "overview") {
     switchTab(initial, params.get("search") ?? "");
-    void AppService.getOverview().then(syncChrome).catch(err => showToast(String(err), "error"));
+    // Settings already updates the shell from its own overview request.
+    if (initial !== "settings") {
+      void AppService.getOverview().then(syncChrome).catch(err => showToast(String(err), "error"));
+    }
   } else {
     switchTab("overview");
   }

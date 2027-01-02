@@ -7,14 +7,14 @@ export async function renderOverview(container: HTMLElement, signal: AbortSignal
   navigate: (tab: string, search?: string) => void, syncChrome: (state: OverviewState) => void) {
   const link = (id:string, icon:string, title:string, detail:string, action = false) =>
     `<button class="tool-link" id="card-${id}"><span class="tool-icon">${icon}</span>
-      <span><strong>${title}</strong><span>${detail}</span></span>${action ? icons.external : icons.chevron}</button>`;
+      <span><strong>${title}${action ? '<span class="key-group"></span>' : ""}</strong><span>${detail}</span></span>${action ? icons.external : icons.chevron}</button>`;
   const row = (id:string, icon:string, title:string) =>
     `<button class="home-status" id="status-${id}">${icon}${title}<span>正在读取…</span>${icons.chevron}</button>`;
   container.innerHTML = `<div class="page-scroll overview dashboard">
     ${pageHeading("概览",`<button class="btn" id="home-settings">${icons.settings}设置</button>`)}
     <h2 class="section-title">常用工具</h2>
     <div class="tool-links">
-      ${link("palette",icons.terminalBox,"命令面板","搜索应用与系统命令",true)}
+      ${link("palette",icons.search,"快速启动","快速查找并打开应用",true)}
       ${link("capture",icons.capture,"截图与录屏","框选、贴图与文字提取",true)}
       ${link("uninstaller",icons.package,"深度卸载器","卸载应用并检查残留")}
       ${link("locks",icons.lock,"文件占用","查找正在使用文件的程序")}
@@ -60,9 +60,8 @@ export async function renderOverview(container: HTMLElement, signal: AbortSignal
     silent = state.silentAtLogin;
     keymap(state.keymapStatus); login(state.openAtLogin); updates(state.updates);
     for (const [id,key] of [["palette",state.activeShortcut],["capture",state.captureShortcutActive ? state.captureShortcut : ""]] as const) {
-      const info = el(`#card-${id} strong + span`);
-      info.innerHTML = key ? keycaps(key) : "快捷键不可用，请前往设置";
-      info.classList.add("key-group");
+      if (key) el(`#card-${id} .key-group`).innerHTML = keycaps(key);
+      else el(`#card-${id} strong + span`).textContent = "快捷键不可用，请前往设置";
     }
   } catch(e) {
     for (const id of ["keymap","startup","updates"]) status(id,"读取失败");

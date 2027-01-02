@@ -33,6 +33,7 @@ type Status struct {
 
 // Engine manages compiled key/shortcut remap rules and the Windows hook lifecycle.
 type Engine struct {
+	applyMu       sync.Mutex
 	OnCapture     func() // Set before starting the hook.
 	mu            sync.RWMutex
 	enabled       bool
@@ -73,6 +74,8 @@ func comboTarget(name string) (ModMask, uint32, error) {
 
 // Apply compiles and activates rules from settings, starting or stopping the hook as needed.
 func (e *Engine) Apply(enabled bool, keyRemaps []config.KeyRemap, shortcutRemaps []config.ShortcutRemap) error {
+	e.applyMu.Lock()
+	defer e.applyMu.Unlock()
 	var ck []compiledKeyRule
 	for _, r := range keyRemaps {
 		if !r.Enabled {
@@ -122,6 +125,7 @@ func (e *Engine) Apply(enabled bool, keyRemaps []config.KeyRemap, shortcutRemaps
 	if enabled && (len(ck) > 0 || len(cs) > 0) {
 		if err := e.startHook(); err != nil {
 			e.mu.Lock()
+			e.enabled = false
 			e.lastErr = err.Error()
 			e.mu.Unlock()
 			return err
@@ -183,6 +187,8 @@ func (e *Engine) Status() Status {
 
 // Stop cleanly shuts down the low-level keyboard hook.
 func (e *Engine) Stop() {
+	e.applyMu.Lock()
+	defer e.applyMu.Unlock()
 	e.stopHook()
 }
 

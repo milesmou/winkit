@@ -163,12 +163,23 @@ func Desktop() image.Rectangle {
 // Position the frameless window without converting the virtual desktop to DIPs.
 func Place(hwnd uintptr, bounds image.Rectangle) error {
 	const noActivate = 0x10
-	ok, _, err := setWindowPos.Call(hwnd, ^uintptr(0), uintptr(bounds.Min.X), uintptr(bounds.Min.Y),
-		uintptr(bounds.Dx()), uintptr(bounds.Dy()), noActivate)
-	if ok == 0 {
-		return err
+	// A cross-monitor WM_DPICHANGED may apply a suggested, scaled rectangle
+	// during the first move. Reassert the physical pixels once at the new DPI.
+	for attempt := 0; attempt < 2; attempt++ {
+		ok, _, err := setWindowPos.Call(hwnd, ^uintptr(0), uintptr(bounds.Min.X), uintptr(bounds.Min.Y),
+			uintptr(bounds.Dx()), uintptr(bounds.Dy()), noActivate)
+		if ok == 0 {
+			return err
+		}
+		var r windows.Rect
+		if ok, _, err := getWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&r))); ok == 0 {
+			return err
+		}
+		if image.Rect(int(r.Left), int(r.Top), int(r.Right), int(r.Bottom)) == bounds {
+			return nil
+		}
 	}
-	return nil
+	return errors.New("截图窗口与屏幕尺寸不一致，请重试")
 }
 
 type bitmapInfoHeader struct {
@@ -266,7 +277,7 @@ func Controller(hwnd uintptr, desktop, area image.Rectangle, scroll bool) (bool,
 		protected = ok != 0
 	}
 	desktop = BestMonitor(desktop, area)
-	dpi := windowDPI(hwnd)
+	dpi := targetDPI(hwnd, desktop)
 	width, height := 456, 64
 	if scroll {
 		width, height = 250, 416

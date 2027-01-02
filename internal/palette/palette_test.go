@@ -1,16 +1,19 @@
 package palette
 
 import (
+	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 )
 
 func testEngine(apps []mygo.InstalledApp) *Engine {
 	e := NewEngine(Callbacks{})
-	e.apps, e.appByID = indexApps(apps)
+	e.apps, e.appByID = indexApps(apps, nil)
 	return e
 }
 
@@ -47,7 +50,7 @@ func TestSearchLimits(t *testing.T) {
 		apps = append(apps, mygo.InstalledApp{Name: name, ID: name})
 	}
 	e := testEngine(apps)
-	if got := e.Search(""); len(got) != 11 || got[7].Title != "Zebra 07" || got[8].Kind != KindWinKit {
+	if got := e.Search(""); len(got) != 8 || got[7].Title != "Zebra 07" {
 		t.Fatalf("unexpected default results: %v", got)
 	}
 	if got := e.Search("zebra"); len(got) != 24 || got[23].Title != "Zebra 23" {
@@ -67,20 +70,32 @@ func TestSearchPromotesLaterMatches(t *testing.T) {
 	if len(got) != 24 || got[0].ID != "app:terminal" || got[23].Title != "Editor 22 Terminal" {
 		t.Fatalf("unexpected top matches: %v", got)
 	}
-	if got := e.Search("> terminal"); len(got) == 0 || got[0].ID != "sys:terminal" {
+	if got := e.Search("> terminal"); len(got) != 0 {
 		t.Fatalf("unexpected command matches: %v", got)
 	}
 }
 
-func TestSearchSpecialResults(t *testing.T) {
+func TestSearchOnlyReturnsApps(t *testing.T) {
 	e := testEngine(nil)
-	for query, payload := range map[string]string{
-		"128*45":                "5760",
-		"卸载 记事本":                "tab:uninstaller:记事本",
-		"https://example.com/A": "https://example.com/A",
-	} {
-		if got := e.Search(query); len(got) == 0 || got[0].Payload != payload {
-			t.Errorf("search %q got %v, want first payload %q", query, got, payload)
+	for _, q := range []string{"", "128*45", "=1+1", "卸载 微信", "uninstall test", "https://example.org", "C:/", "截图", "录屏", "任务管理器", ">rwglq", "键盘映射", "设置"} {
+		if len(e.Search(q)) != 0 || len(e.QuickSearch(q, nil, nil)) != 0 {
+			t.Errorf("unexpected non-app result for %q", q)
+		}
+	}
+	e = testEngine([]mygo.InstalledApp{{Name: "Windows 计算器", ID: "calc"}})
+	for _, q := range []string{"", "计算器", "jisuanqi"} {
+		got := e.QuickSearch(q, []string{"missing"}, nil)
+		if len(got) != 1 || got[0].Kind != KindApp || got[0].ID != "app:calc" {
+			t.Errorf("query %q: %v", q, got)
+		}
+	}
+}
+
+func TestRejectNonAppAndMissingApp(t *testing.T) {
+	e := NewEngine(Callbacks{HidePanel: func() { t.Error("invalid result hid panel") }})
+	for _, kind := range []ItemKind{KindApp, "calc", "winkit", "url", "path", "system", ""} {
+		if _, err := e.Execute(ResultItem{Kind: kind, Payload: "missing"}); err == nil {
+			t.Errorf("accepted invalid %q result", kind)
 		}
 	}
 }
@@ -103,10 +118,6 @@ func TestSearchPinyin(t *testing.T) {
 		"chongqing": "app:weather", "cqtq": "app:weather",
 		"jsb": "app:notes", "jishiben": "app:notes",
 		"jisuanqi": "app:calc", "windowsjsq": "app:calc",
-		">rwglq": "sys:taskmgr", "> renwu guanliqi": "sys:taskmgr",
-		"> cqdn": "sys:restart", "> jpg lq": "winkit:open-keymap",
-		">弹窗拦截": "winkit:open-popups", ">xtgl": "winkit:open-management", ">开机启动项": "winkit:open-startup", ">解除占用": "winkit:open-locks",
-		">yhsz": "winkit:open-optimization", ">sdxzq": "winkit:open-uninstaller", ">jpys": "winkit:toggle-keymap",
 	} {
 		got := e.Search(q)
 		if len(got) == 0 || got[0].ID != want {
@@ -153,20 +164,6 @@ func BenchmarkSearch(b *testing.B) {
 	}
 }
 
-func TestCaptureCommand(t *testing.T) {
-	hidden, started := false, false
-	e := NewEngine(Callbacks{HidePanel: func() { hidden = true }, Capture: func() { started = hidden }})
-	for _, q := range []string{"截图", "长截图", ">jietu", "录屏", "翻译", "gif", "mp4"} {
-		found := e.Search(q)
-		if len(found) == 0 || found[0].Payload != "action:capture" {
-			t.Fatalf("%s: %v", q, found)
-		}
-	}
-	if _, err := e.Execute(e.Search("截图")[0]); err != nil || !started {
-		t.Fatal("capture did not run after hide")
-	}
-}
-
 func TestQuickSearch(t *testing.T) {
 	e := testEngine([]mygo.InstalledApp{{Name: "Demo", Path: "app.exe"}, {Name: "Other", ID: "other"}})
 	pin := []string{"other", "missing"}
@@ -180,5 +177,85 @@ func TestQuickSearch(t *testing.T) {
 	}
 	if _, ok := e.App("not in index"); ok {
 		t.Fatal("unregistered application")
+	}
+}
+
+func TestIndexRefreshAndLaunchFailure(t *testing.T) {
+	changed := make(chan struct{}, 4)
+	hidden := false
+	e := NewEngine(Callbacks{Indexed: func() { changed <- struct{}{} }, HidePanel: func() { hidden = true }})
+	defer e.Close()
+	wait := func() {
+		t.Helper()
+		select {
+		case <-changed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("missing index notification")
+		}
+	}
+	gate := make(chan struct{})
+	e.listApps = func() ([]mygo.InstalledApp, error) {
+		<-gate
+		return []mygo.InstalledApp{{Name: "微信", Path: "demo.exe"}}, nil
+	}
+	e.EnsureApps()
+	e.EnsureApps()
+	if !e.Results("", nil, nil).Loading {
+		t.Fatal("missing loading state")
+	}
+	close(gate)
+	wait()
+	e.listApps = func() ([]mygo.InstalledApp, error) { return nil, errors.New("offline") }
+	e.RefreshApps()
+	wait()
+	result := e.Results("wx", nil, nil)
+	if !result.Failed || result.Loading || len(result.Items) != 1 {
+		t.Fatal(result)
+	}
+	e.launch = func(mygo.InstalledApp) error { return errors.New("uninstalled") }
+	if _, err := e.Execute(result.Items[0]); err == nil || hidden {
+		t.Fatal(err, hidden)
+	}
+	e.launch = func(a mygo.InstalledApp) error {
+		if a.Path != "demo.exe" {
+			t.Fatal(a)
+		}
+		return nil
+	}
+	if _, err := e.Execute(result.Items[0]); err != nil || !hidden {
+		t.Fatal(err, hidden)
+	}
+	e.listApps = func() ([]mygo.InstalledApp, error) { return nil, nil }
+	e.EnsureApps()
+	wait()
+	if r := e.Results("", nil, nil); r.Failed || r.Loading || len(r.Items) > 0 {
+		t.Fatal(r)
+	}
+}
+func TestIconLRU(t *testing.T) {
+	var c iconCache
+	calls := 0
+	for _, key := range []string{"a", "b", "a", "c", "a", "b"} {
+		if v := c.get(key, 2, func() string { calls++; return key }); v != key {
+			t.Fatal(v)
+		}
+	}
+	if calls != 4 || c.recent.Len() != 2 {
+		t.Fatal(calls)
+	}
+	if c.get("x", 2, func() string { return "" }) != "" || c.get("x", 2, func() string { return "ok" }) != "ok" {
+		t.Fatal("cached failure")
+	}
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			if c.get("single", 2, func() string { calls++; time.Sleep(time.Millisecond); return "icon" }) != "icon" {
+				t.Error("bad icon")
+			}
+		})
+	}
+	wg.Wait()
+	if calls != 5 {
+		t.Fatal(calls)
 	}
 }

@@ -37,7 +37,7 @@ export async function renderSettings(
   const permission = state.isAdmin
     ? `<span class="permission">${icons.shield}管理员权限</span>`
     : "";
-  const shortcutSelect = `<button id="edit-palette-key" class="btn" title="修改命令面板快捷键"><span></span>${icons.edit}</button>`;
+  const shortcutSelect = `<button id="edit-palette-key" class="btn" aria-label="修改快速启动快捷键" title="修改快速启动快捷键"><span></span>${icons.edit}</button>`;
   const captureControl = `<div class="capture-control">
     <button id="retry-capture-key" class="btn btn-subtle" hidden>重试</button>
     <button id="edit-capture-key" class="btn" aria-label="修改截图快捷键" title="修改截图快捷键">
@@ -68,14 +68,15 @@ export async function renderSettings(
       </div>
       <h2 class="section-title">快捷键</h2>
       <div class="setting-list">
-        ${setting(icons.command, "命令面板快捷键", "在任意窗口呼出命令面板", shortcutSelect)}
+        ${setting(icons.command, "快速启动快捷键", "在任意窗口按下快捷键即可搜索应用", shortcutSelect)}
         <div class="infobar infobar-warning" id="hotkey-warning" role="status" hidden></div>
         ${setting(icons.capture, "截图快捷键", '<span id="capture-key-state" role="status"></span>', captureControl)}
       </div>
       <h2 class="section-title">配置与备份</h2>
+      ${state.configNotice ? `<div role="status" class="infobar infobar-warning">${escHtml(state.configNotice)}</div>` : ""}
       <div class="setting-list">
         ${setting(icons.folder,"配置与注册表备份","打开本机数据目录",`<button class="btn" id="btn-open-datadir">打开目录 ${icons.external}</button>`)}
-        ${setting(icons.terminalBox,"最近使用的应用","清除命令面板的最近记录，保留固定应用",`<button class="btn" id="clear-recent">清除记录</button>`)}
+        ${setting(icons.search,"最近使用的应用","清除「快速启动」中的最近记录，保留固定应用",`<button class="btn" id="clear-recent">清除记录</button>`)}
       </div>
       <h2 class="section-title">关于与更新</h2>
       <div class="setting-list">
@@ -113,7 +114,7 @@ export async function renderSettings(
       model.textContent=cached ? "已缓存" : active ? "暂停" : p.error ? "重试" : p.state==="partial" ? "继续下载" : "提前下载";
       model.disabled=cached;
       model.onclick = () => void syncModel(active ? "pause" : "start");
-      if(active) timer=window.setTimeout(()=>void syncModel(),800);
+      if(active && !document.hidden) timer=window.setTimeout(()=>void syncModel(),800);
     } catch {
       model.disabled=false;
       model.textContent="重试";
@@ -123,7 +124,10 @@ export async function renderSettings(
   }
   void syncModel();
   signal.addEventListener("abort",()=>clearTimeout(timer),{once:true});
-  window.addEventListener("focus",()=>void syncModel(),{signal});
+  document.addEventListener("visibilitychange",()=>{
+    if (document.hidden) clearTimeout(timer);
+    else void syncModel();
+  },{signal});
   const shortcut = find<HTMLButtonElement>("#edit-palette-key");
   const login = find<HTMLInputElement>("#chk-login");
   const silent = find<HTMLInputElement>("#chk-silent-login");
@@ -216,8 +220,8 @@ export async function renderSettings(
   find("#retry-capture-key").onclick = () => save(() => AppService.updateCaptureShortcut(state.captureShortcut));
   shortcut.onclick = () => editCaptureShortcut(state.paletteShortcut,signal,async key => {
     state = await AppService.updatePaletteShortcut(key);
-    if (!signal.aborted) { syncSettings(); showToast("命令面板快捷键已更新","success"); }
-  }, "命令面板快捷键","Alt+Space");
+    if (!signal.aborted) { syncSettings(); showToast("快速启动快捷键已更新","success"); }
+  }, "快速启动快捷键","Alt+Space");
   silent.onchange = () => save(() => AppService.setSilentAtLogin(silent.checked));
   login.onchange = () => save(() => AppService.setOpenAtLogin(login.checked));
   check.onclick = () => void AppService.checkForUpdates().catch(err => showToast(String(err), "error"));

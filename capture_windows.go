@@ -21,6 +21,7 @@ import (
 	"github.com/egoist/mygo"
 	"winkit/internal/capture"
 	"winkit/internal/management"
+	"winkit/internal/safefile"
 	"winkit/internal/sysutil"
 )
 
@@ -259,7 +260,8 @@ func exportPNG(win *mygo.Window, data []byte, save bool) (bool, error) {
 	if path == "" || err != nil {
 		return false, err
 	}
-	return true, os.WriteFile(path, data, 0600)
+	err = safefile.WriteBytes(path, data)
+	return err == nil, err
 }
 
 func (s *captureSession) editor(bounds image.Rectangle) {
@@ -578,12 +580,11 @@ func (CaptureService) SaveRecording(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	defer src.Close()
-	dst, err := os.Create(path)
-	if err != nil {
-		return false, err
-	}
-	_, err = io.Copy(dst, src)
-	return true, errors.Join(err, dst.Close())
+	err = safefile.Write(path, func(dst io.Writer) error {
+		_, err := io.Copy(dst, src)
+		return err
+	})
+	return err == nil, err
 }
 
 func (CaptureService) Recognize(ctx context.Context, encoded string) (string, error) {

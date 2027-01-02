@@ -258,8 +258,9 @@
 .compact [data-tab="settings"] {margin-bottom:18px}
 .dashboard .tool-links {margin-top:0;gap:12px}
 .dashboard .tool-link {min-height:90px;padding:17px; gap:14px}
-.dashboard .tool-link strong {font-size:15px}
-.dashboard strong+.key-group {display:flex;align-items:center;margin-top:7px;gap:4px}
+.dashboard .tool-link strong {display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;font-size:15px}
+.dashboard .tool-link .key-group {gap:3px;font-weight:400;flex-wrap:wrap}
+.dashboard .tool-link .key-group:empty {display:none}
 .dashboard .tool-icon {width:42px;height:42px;border-radius:var(--radius-lg)}
 .dashboard .tool-icon svg {width:22px;height:22px}
 #card-palette .tool-icon {background:var(--accent-subtle);color:var(--accent)}
@@ -282,7 +283,7 @@
  .overview:not(.dashboard) #update-mode {min-width:144px}
 }
 
-@media(max-height:620px){
+@media(max-height:640px){
  .dashboard .tool-link{min-height:72px;padding:11px}
  .dashboard .home-status{min-height:42px}
  .nav-label {padding-block:5px}
@@ -292,4 +293,48 @@
  .dashboard .tool-link {gap:10px;padding-inline:12px}
  .dashboard .tool-icon {width:34px;height:34px}
  .dashboard .tool-link > svg {display:none}
+}
+
+/* A short work area can result from snapping or high Windows scaling. */
+@media (max-height: 530px) {
+  .brand { height: 55px; }
+  .nav-label { display: none; }
+  .nav-item { height: 36px; margin-bottom: 2px; }
+  .nav-footer { padding-block: 6px; margin-top: 0; }
+  .compact [data-tab="settings"] { margin-bottom: 6px; }
+  .dashboard .setting-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 24px;
+    padding-inline: 14px;
+  }
+  .dashboard .home-status { gap: 8px; }
+  .dashboard .home-status:nth-child(2) { border-top: none; }
+  .dashboard .tool-links { gap: 8px; }
+  .dashboard .tool-link { min-height: 62px; padding-block: 8px; }
+  .dashboard .section-title { margin-block: 7px 5px; }
+}
+@media (max-height: 430px) {
+  .brand { height: 48px; }
+  .brand > svg { width: 28px; height: 28px; }
+  .nav-item { height: 32px; margin-bottom: 1px; }
+  .nav-footer { padding-block: 3px; }
+  .dashboard .tool-link strong + span { display: none; }
+  .dashboard .tool-link { min-height: 55px; padding-block: 6px; }
+  .dashboard .home-status { min-height: 36px; }
+  .dashboard .page-header + .section-title { margin-top: 6px; }
+  .dashboard .section-title { font-size: 15px; }
+  .dashboard { padding-bottom: 6px; }
+}
+/* Keep long lists readable when maximized on a wide desktop. */
+@media (min-width: 1600px) {
+  .content-pane > .page-scroll:not(.overview) { max-width: 1600px; margin-inline: auto; }
+}
+@media (min-width: 1250px) and (min-height: 800px) {
+  .dashboard .tool-link { min-height: 106px; padding: 22px; gap: 18px; }
+  .dashboard .tool-icon { width: 48px; height: 48px; }
+  .dashboard .tool-link strong { font-size: 17px; }
+  .dashboard .tool-link strong + span, .dashboard .home-status span { font-size: 14px; }
+  .dashboard .home-status { min-height: 64px; font-size: 15px; }
+  .dashboard .section-title { margin-top: 28px; }
 }

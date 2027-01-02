@@ -11,6 +11,8 @@ import (
 
 var (
 	windowFromPoint = user.NewProc("WindowFromPoint")
+	monitorFromRect = user.NewProc("MonitorFromRect")
+	getMonitorDPI   = windows.NewLazySystemDLL("shcore.dll").NewProc("GetDpiForMonitor")
 	ancestor        = user.NewProc("GetAncestor")
 	postMessage     = user.NewProc("PostMessageW")
 	registerClass   = user.NewProc("RegisterClassW")
@@ -122,12 +124,27 @@ func (line Outline) Close() {
 }
 
 func PreviewBounds(hwnd uintptr, monitor image.Rectangle) image.Rectangle {
-	dpi := windowDPI(hwnd)
+	return previewRect(monitor, targetDPI(hwnd, monitor))
+}
+
+func previewRect(monitor image.Rectangle, dpi int) image.Rectangle {
 	w, h := min(monitor.Dx(), 820*dpi/96), min(monitor.Dy(), 580*dpi/96)
 	return image.Rect(0, 0, w, h).Add(monitor.Min).Add(image.Pt((monitor.Dx()-w)/2, (monitor.Dy()-h)/2))
 }
 
-func windowDPI(hwnd uintptr) int {
+// The full desktop overlay can have a different DPI from the monitor
+// containing the selection. Size the controls for their destination first.
+func targetDPI(hwnd uintptr, monitor image.Rectangle) int {
+	if getMonitorDPI.Find() == nil {
+		rect := windows.Rect{Left: int32(monitor.Min.X), Top: int32(monitor.Min.Y), Right: int32(monitor.Max.X), Bottom: int32(monitor.Max.Y)}
+		h, _, _ := monitorFromRect.Call(uintptr(unsafe.Pointer(&rect)), 2)
+		if h != 0 {
+			var x, y uint32
+			if result, _, _ := getMonitorDPI.Call(h, 0, uintptr(unsafe.Pointer(&x)), uintptr(unsafe.Pointer(&y))); result == 0 && x != 0 {
+				return int(x)
+			}
+		}
+	}
 	if getDPI.Find() == nil {
 		if v, _, _ := getDPI.Call(hwnd); v > 0 {
 			return int(v)

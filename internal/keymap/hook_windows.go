@@ -20,6 +20,7 @@ var (
 	procUnhookWindowsHookEx = user32.NewProc("UnhookWindowsHookEx")
 	procCallNextHookEx      = user32.NewProc("CallNextHookEx")
 	procGetMessageW         = user32.NewProc("GetMessageW")
+	procPeekMessageW        = user32.NewProc("PeekMessageW")
 	procPostThreadMessageW  = user32.NewProc("PostThreadMessageW")
 	procSendInput           = user32.NewProc("SendInput")
 	procGetAsyncKeyState    = user32.NewProc("GetAsyncKeyState")
@@ -132,9 +133,10 @@ func (e *Engine) startHook() error {
 			ready <- fmt.Errorf("注册全局键盘钩子失败: %v", callErr)
 			return
 		}
-		ready <- nil
-
 		var msg winMsg
+		// Ensure WM_QUIT can be posted even if disabled immediately after registration.
+		procPeekMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 0)
+		ready <- nil
 		for {
 			ret, _, _ := procGetMessageW.Call(
 				uintptr(unsafe.Pointer(&msg)),
@@ -152,6 +154,7 @@ func (e *Engine) startHook() error {
 
 	tid := <-tidCh
 	if err := <-ready; err != nil {
+		activeEngine.CompareAndSwap(e, nil)
 		close(sendCh)
 		e.sendCh = nil
 		<-e.hookDone
@@ -165,8 +168,8 @@ func (e *Engine) startHook() error {
 
 func (e *Engine) stopHook() {
 	e.hookMu.Lock()
+	defer e.hookMu.Unlock()
 	if !e.hookRunning {
-		e.hookMu.Unlock()
 		return
 	}
 	tid := e.hookThreadID
@@ -174,15 +177,14 @@ func (e *Engine) stopHook() {
 	sendCh := e.sendCh
 	e.hookRunning = false
 	e.hookThreadID = 0
-	e.sendCh = nil
-	e.hookMu.Unlock()
-
 	if tid != 0 {
 		procPostThreadMessageW.Call(uintptr(tid), wmQuit, 0, 0)
 	}
 	if done != nil {
 		<-done
 	}
+	e.sendCh = nil
+	activeEngine.CompareAndSwap(e, nil)
 	if sendCh != nil {
 		close(sendCh)
 	}

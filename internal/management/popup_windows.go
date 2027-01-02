@@ -167,7 +167,8 @@ type popupMonitor struct {
 	rules     []config.PopupRule
 	allow     []string
 	community *community.Rules
-	pending   map[windows.HWND]*time.Timer
+	pending   map[windows.HWND]time.Time
+	batch     *time.Timer
 }
 
 var monitor popupMonitor
@@ -202,30 +203,64 @@ func (m *popupMonitor) matches(candidate config.PopupRule, w windows.HWND) bool 
 func (m *popupMonitor) schedule(w windows.HWND) {
 	m.Lock()
 	defer m.Unlock()
-	if (len(m.rules) == 0 && m.community == nil) || m.pending[w] != nil || len(m.pending) >= 128 {
+	if (len(m.rules) == 0 && m.community == nil) || !m.pending[w].IsZero() || len(m.pending) >= 128 {
 		return
 	}
+	m.pending[w] = time.Now().Add(160 * time.Millisecond)
+	if m.batch == nil {
+		m.armBatch(160 * time.Millisecond)
+	}
+}
+
+// Group bursts into one wakeup, allowing each window to settle for at least
+// 160 ms. The timer identity also invalidates inspections after a rule change.
+func (m *popupMonitor) armBatch(delay time.Duration) {
 	var timer *time.Timer
-	timer = time.AfterFunc(160*time.Millisecond, func() {
-		candidate, pid := inspectPopup(w)
+	timer = time.AfterFunc(delay+20*time.Millisecond, func() {
+		m.Lock()
+		if m.batch != timer {
+			m.Unlock()
+			return
+		}
+		now := time.Now()
+		var ready []windows.HWND
+		for w, when := range m.pending {
+			if !when.After(now) {
+				ready = append(ready, w)
+			}
+		}
+		m.Unlock()
+		for _, w := range ready {
+			candidate, pid := inspectPopup(w)
+			m.Lock()
+			if m.batch != timer {
+				m.Unlock()
+				return
+			}
+			delete(m.pending, w)
+			if pid != 0 && m.matches(candidate, w) {
+				var current uint32
+				if _, err := windows.GetWindowThreadProcessId(w, &current); err == nil && pid == current && windows.IsWindowVisible(w) {
+					postMessage.Call(uintptr(w), 0x0010, 0, 0) // WM_CLOSE only
+				}
+			}
+			m.Unlock()
+		}
 		m.Lock()
 		defer m.Unlock()
-		if m.pending[w] != timer {
+		if m.batch != timer {
 			return
 		}
-		delete(m.pending, w)
-		if pid == 0 {
-			return
-		}
-		if !m.matches(candidate, w) {
-			return
-		}
-		var current uint32
-		if _, err := windows.GetWindowThreadProcessId(w, &current); err == nil && pid == current && windows.IsWindowVisible(w) {
-			postMessage.Call(uintptr(w), 0x0010, 0, 0) // WM_CLOSE, never terminate the process.
+		m.batch = nil
+		if len(m.pending) > 0 {
+			next := 160 * time.Millisecond
+			for _, when := range m.pending {
+				next = min(next, time.Until(when))
+			}
+			m.armBatch(max(0, next))
 		}
 	})
-	m.pending[w] = timer
+	m.batch = timer
 }
 
 // ApplyPopups must run on the thread that owns the MyGo message loop.
@@ -248,10 +283,11 @@ func ApplyPopups(cfg config.Settings, feed *community.Rules) error {
 		monitor.hook = h
 	}
 	monitor.Lock()
-	for _, timer := range monitor.pending {
-		timer.Stop()
+	if monitor.batch != nil {
+		monitor.batch.Stop()
+		monitor.batch = nil
 	}
-	monitor.pending = make(map[windows.HWND]*time.Timer)
+	monitor.pending = make(map[windows.HWND]time.Time)
 	monitor.allow = cfg.PopupAllow
 	monitor.rules = rules
 	monitor.community = feed

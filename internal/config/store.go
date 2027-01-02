@@ -1,10 +1,16 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
+
+	"winkit/internal/safefile"
 )
 
 const DefaultPaletteShortcut = "Alt+Space"
@@ -80,6 +86,9 @@ type Store struct {
 	mu       sync.RWMutex
 	filePath string
 	data     Settings
+	original []byte
+	loadErr  error
+	notice   string
 }
 
 // NewStore opens or initializes a Store at dir/settings.json.
@@ -88,7 +97,7 @@ func NewStore(dir string) *Store {
 		filePath: filepath.Join(dir, "settings.json"),
 		data:     DefaultSettings(),
 	}
-	_ = s.Load()
+	s.loadErr = s.load()
 	return s
 }
 
@@ -97,21 +106,51 @@ func (s *Store) Dir() string {
 	return filepath.Dir(s.filePath)
 }
 
-// Load reads settings from disk if present.
-func (s *Store) Load() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+// Notice explains recovery or read-only mode without exposing file contents.
+func (s *Store) Notice() string {
+	if s.loadErr != nil {
+		return s.loadErr.Error()
+	}
+	return s.notice
+}
 
+// Called once before the store is shared. Never rotate invalid data into the backup.
+func (s *Store) load() error {
 	raw, err := os.ReadFile(s.filePath)
-	if err != nil {
-		if os.IsNotExist(err) {
+	if err == nil {
+		if cfg, ok := decode(raw); ok {
+			s.data, s.original = cfg, raw
 			return nil
 		}
-		return err
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("无法读取设置，已暂停保存。请检查目录权限后重启：%w", err)
 	}
+	backup, backupErr := os.ReadFile(s.filePath + ".bak")
+	if os.IsNotExist(err) && os.IsNotExist(backupErr) {
+		return nil
+	}
+	cfg, ok := decode(backup)
+	if backupErr != nil || !ok {
+		return errors.New("设置文件无法读取且没有可用备份，已暂停保存。请修复配置目录中的 settings.json 后重启")
+	}
+	if err == nil {
+		damaged := s.filePath + ".corrupt-" + time.Now().Format("20060102-150405.000000000")
+		if err := safefile.WriteBytes(damaged, raw); err != nil {
+			return fmt.Errorf("无法保留损坏的配置，已暂停保存：%w", err)
+		}
+	}
+	if err := safefile.WriteBytes(s.filePath, backup); err != nil {
+		return fmt.Errorf("无法恢复配置，已暂停保存：%w", err)
+	}
+	s.data, s.original = cfg, backup
+	s.notice = "已从 settings.json.bak 恢复设置，请核对最近的更改"
+	return nil
+}
+
+func decode(raw []byte) (Settings, bool) {
 	cfg := DefaultSettings()
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return err
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) || json.Unmarshal(raw, &cfg) != nil {
+		return Settings{}, false
 	}
 	if cfg.KeyRemaps == nil {
 		cfg.KeyRemaps = []KeyRemap{}
@@ -128,8 +167,7 @@ func (s *Store) Load() error {
 	if cfg.Theme == "" {
 		cfg.Theme = "system"
 	}
-	s.data = cfg
-	return nil
+	return cfg, true
 }
 
 // Get returns a copy of the current settings.
@@ -152,9 +190,17 @@ func (settings Settings) clone() Settings {
 
 // Update mutates settings atomically and writes them to disk.
 func (s *Store) Update(fn func(*Settings)) (Settings, error) {
+	return s.UpdateApplied(fn, nil)
+}
+
+// UpdateApplied serializes runtime changes with persistence. apply must not
+// call back into the store. Reapply the old settings if either step fails.
+func (s *Store) UpdateApplied(fn func(*Settings), apply func(Settings) error) (Settings, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
+	if s.loadErr != nil {
+		return s.data.clone(), s.loadErr
+	}
 	next := s.data.clone()
 	fn(&next)
 	if next.KeyRemaps == nil {
@@ -163,7 +209,17 @@ func (s *Store) Update(fn func(*Settings)) (Settings, error) {
 	if next.ShortcutRemaps == nil {
 		next.ShortcutRemaps = []ShortcutRemap{}
 	}
-	if err := s.saveLocked(next); err != nil {
+	var err error
+	if apply != nil {
+		err = apply(next)
+	}
+	if err == nil {
+		err = s.saveLocked(next)
+	}
+	if err != nil {
+		if apply != nil {
+			err = errors.Join(err, apply(s.data))
+		}
 		return s.data.clone(), err
 	}
 	s.data = next
@@ -178,9 +234,47 @@ func (s *Store) saveLocked(next Settings) error {
 	if err != nil {
 		return err
 	}
-	tmp := s.filePath + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	if bytes.Equal(raw, s.original) {
+		return nil
+	}
+	current, err := os.ReadFile(s.filePath)
+	if !(os.IsNotExist(err) && s.original == nil) && (err != nil || !bytes.Equal(current, s.original)) {
+		return errors.New("设置文件已在外部更改或无法读取，请检查后重启 WinKit")
+	}
+	previous := s.original
+	if previous == nil {
+		previous = raw
+	}
+	if err := safefile.WriteBytes(s.filePath+".bak", previous); err != nil {
+		return fmt.Errorf("备份设置失败：%w", err)
+	}
+	if err := safefile.WriteBytes(s.filePath, raw); err != nil {
+		if s.original == nil {
+			_ = os.Remove(s.filePath + ".bak")
+		}
 		return err
 	}
-	return os.Rename(tmp, s.filePath)
+	s.original = raw
+	return nil
+}
+
+// Shortcuts avoids copying rule lists for each startup fallback attempt.
+func (s *Store) Shortcuts() (string, string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.data.PaletteShortcut, s.data.CaptureShortcut
+}
+
+// LauncherApps skips unrelated popup and keyboard rules on every keystroke.
+func (s *Store) LauncherApps() ([]string, []string) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]string(nil), s.data.PinnedApps...), append([]string(nil), s.data.RecentApps...)
+}
+
+// ApplyCurrent serializes startup recovery with concurrent preference changes.
+func (s *Store) ApplyCurrent(apply func(Settings) error) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return apply(s.data.clone())
 }

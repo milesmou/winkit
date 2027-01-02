@@ -1,3 +1,4 @@
+import { IconCache } from "../components/iconCache";
 import { confirmAction } from "../components/ui";
 import { escHtml, pageHeading, selectField } from "../components/ui";
 import {
@@ -10,16 +11,15 @@ import {
 import { icons } from "../components/icons";
 import { showToast } from "../components/toast";
 
-const iconCache = new Map<string, Promise<string>>();
+const iconCache = new IconCache<Promise<string>>();
 
 function loadIcon(path: string) {
   let icon = iconCache.get(path);
   if (!icon) {
     icon = UninstallerService.getAppIcon(path).catch(() => {
-      iconCache.delete(path);
+      iconCache.discard(path, icon!);
       return "";
     });
-    if (iconCache.size >= 256) iconCache.clear();
     iconCache.set(path, icon);
   }
   return icon;
@@ -269,12 +269,18 @@ export async function renderUninstaller(container: HTMLElement, signal: AbortSig
 
   async function doUninstall(app: AppEntry, quiet: boolean) {
     showToast(`正在启动 ${app.name} 的卸载程序…`, "info");
+    const guard = document.createElement("span");
+    guard.hidden = true;
+    guard.dataset.keepWindow = "";
+    document.body.append(guard);
     try {
       const scan = await UninstallerService.uninstall(app, quiet);
       await loadApps();
       openLeftoverModal(scan, "卸载完成 · 深度残留扫描");
     } catch (err) {
       showToast(String(err), "error", 4500);
+    } finally {
+      guard.remove();
     }
   }
 

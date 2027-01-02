@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -56,6 +57,7 @@ type OverviewState struct {
 	Theme                 string            `json:"theme"`
 	IndexedApps           int               `json:"indexedApps"`
 	KeymapStatus          keymap.Status     `json:"keymapStatus"`
+	ConfigNotice          string            `json:"configNotice,omitempty"`
 	DataDir               string            `json:"dataDir"`
 	ShowSystemApps        bool              `json:"showSystemApps"`
 	TrashLeftovers        bool              `json:"trashLeftovers"`
@@ -87,13 +89,15 @@ type winKitApp struct {
 	startUpdates      func()
 	mainWin           *mygo.Window
 	mainLoaded        bool
+	mainIdle          *time.Timer
+	resumeTab         string
 	pendingNavigation *NavPayload
 	panelWin          *mygo.Window
 	tray              *mygo.Tray
 	trayMenu          *mygo.Menu
 	activeShortcut    string
 	activeCapture     string
-	captureShortcutMu sync.Mutex
+	shortcutMu        sync.Mutex
 	quitting          bool
 	restarting        atomic.Bool
 	scanMu            sync.Mutex
@@ -141,38 +145,17 @@ func (AppService) GetOverview() OverviewState {
 		IndexedApps:           app.paletteEngine.AppCount(),
 		KeymapStatus:          app.keymapEngine.Status(),
 		DataDir:               app.store.Dir(),
+		ConfigNotice:          app.store.Notice(),
 		ShowSystemApps:        cfg.ShowSystemApps,
 		TrashLeftovers:        cfg.TrashLeftovers,
 	}
 }
 
-// UpdatePaletteShortcut changes the global hotkey that summons the Command Palette.
+// UpdatePaletteShortcut changes the global hotkey that opens Quick Launch.
 func (AppService) UpdatePaletteShortcut(shortcut string) (OverviewState, error) {
 	sc := strings.TrimSpace(shortcut)
-	app.captureShortcutMu.Lock()
-	defer app.captureShortcutMu.Unlock()
-	cfg := app.store.Get()
-	if err := checkShortcut(sc, cfg.CaptureShortcut); err != nil {
-		return OverviewState{}, err
-	}
-	app.mu.RLock()
-	previous := app.activeShortcut
-	app.mu.RUnlock()
-	if err := app.registerPaletteShortcut(sc); err != nil {
-		return OverviewState{}, err
-	}
-	_, err := app.store.Update(func(s *config.Settings) { s.PaletteShortcut = sc })
-	if err != nil && previous != sc {
-		if previous != "" {
-			_ = app.registerPaletteShortcut(previous)
-		} else {
-			mygo.GlobalShortcut.Unregister(sc)
-			app.mu.Lock()
-			app.activeShortcut = ""
-			app.mu.Unlock()
-		}
-	}
-	app.syncTrayMenu()
+	err := app.bindShortcut(sc, false, true, mygo.GlobalShortcut)
+	mygo.RunOnMain(app.syncTrayMenu)
 	return AppService{}.GetOverview(), err
 }
 
@@ -182,7 +165,7 @@ func (AppService) UpdateCaptureShortcut(shortcut string) (OverviewState, error) 
 	if err := app.bindCaptureShortcut(strings.TrimSpace(shortcut), mygo.GlobalShortcut); err != nil {
 		return AppService{}.GetOverview(), err
 	}
-	app.syncTrayMenu()
+	mygo.RunOnMain(app.syncTrayMenu)
 	return AppService{}.GetOverview(), nil
 }
 
@@ -204,57 +187,87 @@ func checkShortcut(sc, other string) error {
 }
 
 func (a *winKitApp) bindCaptureShortcut(sc string, keys shortcutRegistry) error {
-	a.captureShortcutMu.Lock()
-	defer a.captureShortcutMu.Unlock()
-	if err := checkShortcut(sc, a.store.Get().PaletteShortcut); err != nil {
+	return a.bindShortcut(sc, true, true, keys)
+}
+
+// Reserve both saved and currently active combinations, including fallbacks.
+// Release the old binding only after the new preference is safely on disk.
+func (a *winKitApp) bindShortcut(sc string, capture, save bool, keys shortcutRegistry) error {
+	a.shortcutMu.Lock()
+	defer a.shortcutMu.Unlock()
+	preferred, reserved := a.store.Shortcuts()
+	a.mu.RLock()
+	active, other := a.activeShortcut, a.activeCapture
+	a.mu.RUnlock()
+	fn := a.togglePalette
+	if capture {
+		active, other = other, active
+		preferred, reserved = reserved, preferred
+		fn = func() { startCapture(false) }
+	}
+	if err := checkShortcut(sc, reserved); err != nil {
 		return err
 	}
-	a.mu.RLock()
-	old := a.activeCapture
-	a.mu.RUnlock()
-	if old == sc {
-		return nil
-	}
-	if err := keys.Register(sc, func() { startCapture(false) }); err != nil {
-		return fmt.Errorf("%s 已被占用或系统不支持，请更换快捷键或释放后重试", sc)
-	}
-	// Keep the working global binding until the preference is safely on disk.
-	if a.store.Get().CaptureShortcut != sc {
-		if _, err := a.store.Update(func(s *config.Settings) { s.CaptureShortcut = sc }); err != nil {
-			keys.Unregister(sc)
-			return fmt.Errorf("保存截图快捷键失败: %w", err)
+	if other != "" && other != reserved {
+		if err := checkShortcut(sc, other); err != nil {
+			return err
 		}
 	}
-	if old != "" {
-		keys.Unregister(old)
+	if active != sc {
+		if err := keys.Register(sc, fn); err != nil {
+			return fmt.Errorf("%s 已被占用或系统不支持，请更换快捷键或释放后重试", sc)
+		}
+	}
+	if save && preferred != sc {
+		if _, err := a.store.Update(func(s *config.Settings) {
+			if capture {
+				s.CaptureShortcut = sc
+			} else {
+				s.PaletteShortcut = sc
+			}
+		}); err != nil {
+			if active != sc {
+				keys.Unregister(sc)
+			}
+			return fmt.Errorf("保存快捷键失败：%w", err)
+		}
+	}
+	if active != "" && active != sc {
+		keys.Unregister(active)
 	}
 	a.mu.Lock()
-	a.activeCapture = sc
+	if capture {
+		a.activeCapture = sc
+	} else {
+		a.activeShortcut = sc
+	}
 	a.mu.Unlock()
 	return nil
 }
 
 // SetTheme switches between "system", "light", and "dark".
 func (AppService) SetTheme(theme string) (OverviewState, error) {
+	if theme != "light" && theme != "dark" {
+		theme = "system"
+	}
+	if _, err := app.store.Update(func(s *config.Settings) { s.Theme = theme }); err != nil {
+		return AppService{}.GetOverview(), err
+	}
 	switch theme {
 	case "light":
 		mygo.Theme.SetSource(mygo.ThemeLight)
 	case "dark":
 		mygo.Theme.SetSource(mygo.ThemeDark)
 	default:
-		theme = "system"
 		mygo.Theme.SetSource(mygo.ThemeSystem)
 	}
-	_, err := app.store.Update(func(s *config.Settings) {
-		s.Theme = theme
-	})
-	return AppService{}.GetOverview(), err
+	return AppService{}.GetOverview(), nil
 }
 
 // SetOpenAtLogin enables or disables starting WinKit when Windows signs in.
 func (AppService) SetOpenAtLogin(enabled bool) (OverviewState, error) {
 	err := mygo.App.SetOpenAtLogin(enabled)
-	app.syncTrayMenu()
+	mygo.RunOnMain(app.syncTrayMenu)
 	return AppService{}.GetOverview(), err
 }
 
@@ -272,12 +285,12 @@ func (AppService) SetUninstallerPrefs(showSystem bool, trashLeftovers bool) (Ove
 	return AppService{}.GetOverview(), err
 }
 
-// OpenPalette displays the floating Command Palette panel.
+// OpenPalette displays the floating Quick Launch panel.
 func (AppService) OpenPalette() {
 	app.showPalette()
 }
 
-// HidePalette hides the floating Command Palette panel.
+// HidePalette hides the floating Quick Launch panel.
 func (AppService) HidePalette() {
 	app.hidePalette()
 }
@@ -385,16 +398,16 @@ func (OptimizationService) OpenSmartAppControl() error {
 	return nil
 }
 
-// PaletteService powers the floating Command Palette panel.
+// PaletteService powers the floating Quick Launch panel.
 type PaletteService struct{}
 
-// Search returns ranked Command Palette results for query.
-func (PaletteService) Search(query string) []palette.ResultItem {
-	cfg := app.store.Get()
-	return app.paletteEngine.QuickSearch(query, cfg.PinnedApps, cfg.RecentApps)
+// Search returns ranked Quick Launch results for query.
+func (PaletteService) Search(query string) palette.SearchResult {
+	pinned, recent := app.store.LauncherApps()
+	return app.paletteEngine.Results(query, pinned, recent)
 }
 
-// Execute runs the chosen Command Palette result.
+// Execute runs the chosen Quick Launch result.
 func (PaletteService) Execute(item palette.ResultItem) (string, error) {
 	message, err := app.paletteEngine.Execute(item)
 	if err == nil && item.Kind == palette.KindApp {
@@ -431,18 +444,22 @@ func (KeymapService) GetKeyOptions() []keymap.KeyOption {
 	return keymap.AllKeyOptions()
 }
 
+func (a *winKitApp) applyKeymap(cfg config.Settings) error {
+	return a.keymapEngine.Apply(cfg.KeymapEnabled, cfg.KeyRemaps, cfg.ShortcutRemaps)
+}
+
+func changeKeymap(change func(*config.Settings)) (KeymapState, error) {
+	_, err := app.store.UpdateApplied(change, app.applyKeymap)
+	mygo.RunOnMain(app.syncTrayMenu)
+	KeymapChanged.Broadcast(app.keymapEngine.Status())
+	return KeymapService{}.GetState(), err
+}
+
 // SetEnabled turns the global low-level keyboard remapping engine on or off.
 func (KeymapService) SetEnabled(enabled bool) (KeymapState, error) {
-	cfg, err := app.store.Update(func(s *config.Settings) {
+	return changeKeymap(func(s *config.Settings) {
 		s.KeymapEnabled = enabled
 	})
-	if err != nil {
-		return KeymapService{}.GetState(), err
-	}
-	applyErr := app.keymapEngine.Apply(cfg.KeymapEnabled, cfg.KeyRemaps, cfg.ShortcutRemaps)
-	app.syncTrayMenu()
-	KeymapChanged.Broadcast(app.keymapEngine.Status())
-	return KeymapService{}.GetState(), applyErr
 }
 
 // SaveKeyRemap adds or updates a single-key remap rule.
@@ -453,7 +470,7 @@ func (KeymapService) SaveKeyRemap(rule config.KeyRemap) (KeymapState, error) {
 	if rule.ID == "" {
 		rule.ID = newRuleID("k")
 	}
-	cfg, err := app.store.Update(func(s *config.Settings) {
+	return changeKeymap(func(s *config.Settings) {
 		for i := range s.KeyRemaps {
 			if s.KeyRemaps[i].ID == rule.ID {
 				s.KeyRemaps[i] = rule
@@ -462,17 +479,11 @@ func (KeymapService) SaveKeyRemap(rule config.KeyRemap) (KeymapState, error) {
 		}
 		s.KeyRemaps = append(s.KeyRemaps, rule)
 	})
-	if err != nil {
-		return KeymapService{}.GetState(), err
-	}
-	applyErr := app.keymapEngine.Apply(cfg.KeymapEnabled, cfg.KeyRemaps, cfg.ShortcutRemaps)
-	KeymapChanged.Broadcast(app.keymapEngine.Status())
-	return KeymapService{}.GetState(), applyErr
 }
 
 // DeleteKeyRemap removes a single-key remap rule by ID.
 func (KeymapService) DeleteKeyRemap(id string) (KeymapState, error) {
-	cfg, err := app.store.Update(func(s *config.Settings) {
+	return changeKeymap(func(s *config.Settings) {
 		out := s.KeyRemaps[:0]
 		for _, r := range s.KeyRemaps {
 			if r.ID != id {
@@ -481,17 +492,11 @@ func (KeymapService) DeleteKeyRemap(id string) (KeymapState, error) {
 		}
 		s.KeyRemaps = out
 	})
-	if err != nil {
-		return KeymapService{}.GetState(), err
-	}
-	applyErr := app.keymapEngine.Apply(cfg.KeymapEnabled, cfg.KeyRemaps, cfg.ShortcutRemaps)
-	KeymapChanged.Broadcast(app.keymapEngine.Status())
-	return KeymapService{}.GetState(), applyErr
 }
 
 // ToggleKeyRemap enables or disables one single-key rule.
 func (KeymapService) ToggleKeyRemap(id string, enabled bool) (KeymapState, error) {
-	cfg, err := app.store.Update(func(s *config.Settings) {
+	return changeKeymap(func(s *config.Settings) {
 		for i := range s.KeyRemaps {
 			if s.KeyRemaps[i].ID == id {
 				s.KeyRemaps[i].Enabled = enabled
@@ -499,12 +504,6 @@ func (KeymapService) ToggleKeyRemap(id string, enabled bool) (KeymapState, error
 			}
 		}
 	})
-	if err != nil {
-		return KeymapService{}.GetState(), err
-	}
-	applyErr := app.keymapEngine.Apply(cfg.KeymapEnabled, cfg.KeyRemaps, cfg.ShortcutRemaps)
-	KeymapChanged.Broadcast(app.keymapEngine.Status())
-	return KeymapService{}.GetState(), applyErr
 }
 
 // SaveShortcutRemap adds or updates a shortcut remap rule.
@@ -515,7 +514,7 @@ func (KeymapService) SaveShortcutRemap(rule config.ShortcutRemap) (KeymapState, 
 	if rule.ID == "" {
 		rule.ID = newRuleID("s")
 	}
-	cfg, err := app.store.Update(func(s *config.Settings) {
+	return changeKeymap(func(s *config.Settings) {
 		for i := range s.ShortcutRemaps {
 			if s.ShortcutRemaps[i].ID == rule.ID {
 				s.ShortcutRemaps[i] = rule
@@ -524,17 +523,11 @@ func (KeymapService) SaveShortcutRemap(rule config.ShortcutRemap) (KeymapState, 
 		}
 		s.ShortcutRemaps = append(s.ShortcutRemaps, rule)
 	})
-	if err != nil {
-		return KeymapService{}.GetState(), err
-	}
-	applyErr := app.keymapEngine.Apply(cfg.KeymapEnabled, cfg.KeyRemaps, cfg.ShortcutRemaps)
-	KeymapChanged.Broadcast(app.keymapEngine.Status())
-	return KeymapService{}.GetState(), applyErr
 }
 
 // DeleteShortcutRemap removes a shortcut remap rule by ID.
 func (KeymapService) DeleteShortcutRemap(id string) (KeymapState, error) {
-	cfg, err := app.store.Update(func(s *config.Settings) {
+	return changeKeymap(func(s *config.Settings) {
 		out := s.ShortcutRemaps[:0]
 		for _, r := range s.ShortcutRemaps {
 			if r.ID != id {
@@ -543,17 +536,11 @@ func (KeymapService) DeleteShortcutRemap(id string) (KeymapState, error) {
 		}
 		s.ShortcutRemaps = out
 	})
-	if err != nil {
-		return KeymapService{}.GetState(), err
-	}
-	applyErr := app.keymapEngine.Apply(cfg.KeymapEnabled, cfg.KeyRemaps, cfg.ShortcutRemaps)
-	KeymapChanged.Broadcast(app.keymapEngine.Status())
-	return KeymapService{}.GetState(), applyErr
 }
 
 // ToggleShortcutRemap enables or disables one shortcut rule.
 func (KeymapService) ToggleShortcutRemap(id string, enabled bool) (KeymapState, error) {
-	cfg, err := app.store.Update(func(s *config.Settings) {
+	return changeKeymap(func(s *config.Settings) {
 		for i := range s.ShortcutRemaps {
 			if s.ShortcutRemaps[i].ID == id {
 				s.ShortcutRemaps[i].Enabled = enabled
@@ -561,12 +548,6 @@ func (KeymapService) ToggleShortcutRemap(id string, enabled bool) (KeymapState, 
 			}
 		}
 	})
-	if err != nil {
-		return KeymapService{}.GetState(), err
-	}
-	applyErr := app.keymapEngine.Apply(cfg.KeymapEnabled, cfg.KeyRemaps, cfg.ShortcutRemaps)
-	KeymapChanged.Broadcast(app.keymapEngine.Status())
-	return KeymapService{}.GetState(), applyErr
 }
 
 // AddPreset inserts a popular ready-made remap rule.
@@ -709,7 +690,7 @@ func (a *winKitApp) ready(relaunched bool) {
 	}
 
 	a.keymapEngine.OnCapture = func() { startCapture(false) }
-	// Initialize Command Palette engine
+	// Initialize Quick Launch engine
 	a.paletteEngine = palette.NewEngine(palette.Callbacks{
 		Indexed: func() {
 			mygo.RunOnMain(func() {
@@ -718,23 +699,26 @@ func (a *winKitApp) ready(relaunched bool) {
 				}
 			})
 		},
-		HidePanel:   a.hidePalette,
-		Capture:     func() { startCapture(false) },
-		OpenMainTab: a.openMainWindow,
-		IsKeymapEnabled: func() bool {
-			return a.keymapEngine.Status().Enabled
-		},
-		ToggleKeymap: func() (bool, error) {
-			cur := a.store.Get().KeymapEnabled
-			st, err := KeymapService{}.SetEnabled(!cur)
-			return st.Status.Enabled, err
-		},
+		HidePanel: a.hidePalette,
 	})
 
 	// Start Keyboard Manager if enabled in config
 	if cfg.KeymapEnabled {
-		if err := a.keymapEngine.Apply(true, cfg.KeyRemaps, cfg.ShortcutRemaps); err != nil {
+		if err := a.applyKeymap(cfg); err != nil {
 			log.Printf("keymap init: %v", err)
+			// One retry after login. A user change always takes precedence.
+			time.AfterFunc(3*time.Second, func() {
+				mygo.RunOnMain(func() {
+					if a.quitting || a.keymapEngine.Status().LastError == "" {
+						return
+					}
+					if err := a.store.ApplyCurrent(a.applyKeymap); err != nil {
+						log.Printf("keymap retry: %v", err)
+					}
+					a.syncTrayMenu()
+					KeymapChanged.Broadcast(a.keymapEngine.Status())
+				})
+			})
 		}
 	}
 
@@ -743,6 +727,7 @@ func (a *winKitApp) ready(relaunched bool) {
 		log.Printf("截图快捷键注册失败: %v", err)
 	}
 	a.setupTray()
+	mygo.Screen.OnDisplaysChanged(a.displaysChanged)
 	// Avoid creating a main WebView or update popup at login. If tray
 	// creation fails, leave an accessible window instead.
 	if !silentLaunch(mygo.App.WasOpenedAtLogin(), cfg.SilentAtLogin, relaunched, a.tray != nil) {
@@ -762,6 +747,11 @@ func silentLaunch(login, silent, relaunched, tray bool) bool {
 
 func (a *winKitApp) createMainWindow(tab, search string, explorer bool) {
 	a.startUpdates()
+	if tab == "" {
+		tab = a.resumeTab
+	}
+	a.resumeTab = ""
+	a.mainLoaded = false
 	// Keep local filenames out of the WebView URL and deliver them after the
 	// main shell has subscribed to navigation events.
 	if tab == "management" && filepath.IsAbs(search) {
@@ -779,41 +769,103 @@ func (a *winKitApp) createMainWindow(tab, search string, explorer bool) {
 		}
 		mainURL += "?" + query.Encode()
 	}
+	area := usableArea(mygo.Screen.PrimaryDisplay().WorkArea)
+	width, height := mainSize(area)
 	a.mainWin = mygo.NewWindow(mygo.WindowOptions{
 		Title:           "WinKit",
 		TitleBarStyle:   mygo.TitleBarHidden,
 		TitleBarHeight:  42,
 		Transparent:     true,
 		Vibrancy:        mygo.VibrancyMica,
-		Width:           1080,
-		Height:          720,
-		MinWidth:        820,
-		MinHeight:       540,
+		Width:           width,
+		Height:          height,
+		MinWidth:        min(mainMinWidth, area.Width),
+		MinHeight:       min(mainMinHeight, area.Height),
 		StateKey:        "main",
 		BackgroundColor: "light-dark(#f3f3f3, #202020)",
 		URL:             mainURL,
 	})
-	a.mainWin.Page().OnDidFinishLoad(func() {
+	w := a.mainWin
+	w.Page().OnDidFinishLoad(func() {
+		if w != a.mainWin || a.quitting {
+			return
+		}
 		a.mainLoaded = true
 		if nav := a.pendingNavigation; nav != nil {
 			a.pendingNavigation = nil
 			_ = NavigateTab.Emit(a.mainWin, *nav)
 		}
 	})
-	a.mainWin.SetIcon(buildAppIcon(64))
-	a.mainWin.OnClose(func(e *mygo.CloseEvent) {
+	w.SetIcon(buildAppIcon(64))
+	w.OnShow(func() {
+		a.cancelMainIdle()
+		fitMain(w)
+	})
+	w.OnRestore(func() { fitMain(w) })
+	fitMain(w)
+	w.OnClose(func(e *mygo.CloseEvent) {
 		if a.quitting {
 			return
 		}
 		e.PreventDefault()
-		a.mainWin.Hide()
+		w.Hide()
+		if a.tray != nil {
+			a.armMainIdle(w, 5*time.Minute)
+		}
 	})
 
-	updater.OnChange(func() {
-		if !a.quitting && !a.mainWin.IsDestroyed() {
+	off := updater.OnChange(func() {
+		if !a.quitting && a.mainWin == w && !w.IsDestroyed() {
 			_ = UpdatesChanged.Emit(a.mainWin, updatePreferences())
 		}
 	})
+	w.OnClosed(func() {
+		off()
+		if a.mainWin == w {
+			a.cancelMainIdle()
+			a.mainWin = nil
+			a.mainLoaded = false
+			a.pendingNavigation = nil
+		}
+	})
+}
+
+func (a *winKitApp) cancelMainIdle() {
+	if a.mainIdle != nil {
+		a.mainIdle.Stop()
+		a.mainIdle = nil
+	}
+}
+
+// Only a deliberate close-to-tray starts this timer. Hiding for capture
+// must never destroy the window that the capture session will restore.
+func (a *winKitApp) armMainIdle(w *mygo.Window, delay time.Duration) {
+	a.cancelMainIdle()
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
+		mygo.RunOnMain(func() {
+			if a.quitting || a.mainIdle != timer || w != a.mainWin || w.IsVisible() {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			// Retain open editors and pending uninstall results, and never
+			// persist search terms or filenames in the navigation state.
+			tab, err := w.Page().EvalContext(ctx, `document.querySelector('dialog[open], [data-keep-window], [inert]') ? null :
+                document.querySelector('.nav-item[aria-current="page"]')?.dataset.tab`)
+			if a.quitting || a.mainIdle != timer || w != a.mainWin || w.IsVisible() {
+				return
+			}
+			if err != nil || tab == nil {
+				a.armMainIdle(w, 5*time.Minute)
+				return
+			}
+			a.resumeTab, _ = tab.(string)
+			a.mainIdle = nil
+			w.Destroy()
+		})
+	})
+	a.mainIdle = timer
 }
 
 // A conflict should not replace the saved preference on the next launch.
@@ -830,37 +882,20 @@ func registerStartupShortcut(preferred string, register func(string) error) {
 	}
 }
 
-func (a *winKitApp) registerPaletteShortcut(shortcut string) error {
-	a.mu.RLock()
-	old := a.activeShortcut
-	a.mu.RUnlock()
-	if old == shortcut && shortcut != "" {
-		return nil
-	}
-
-	// Retain the working shortcut if the requested one is already taken.
-	if err := mygo.GlobalShortcut.Register(shortcut, a.togglePalette); err != nil {
-		return fmt.Errorf("快捷键 %s 已被占用或注册失败: %w", shortcut, err)
-	}
-	if old != "" {
-		mygo.GlobalShortcut.Unregister(old)
-	}
-	a.mu.Lock()
-	a.activeShortcut = shortcut
-	a.mu.Unlock()
-	return nil
+func (a *winKitApp) registerPaletteShortcut(sc string) error {
+	return a.bindShortcut(sc, false, false, mygo.GlobalShortcut)
 }
 
-func (a *winKitApp) createPalette() {
-	// Create the hidden command palette with a single native rounded edge.
+func (a *winKitApp) createPalette(bounds mygo.Rectangle) {
+	// Create the hidden launcher with a single native rounded edge.
 	a.panelWin = mygo.NewWindow(mygo.WindowOptions{
-		Title:           "WinKit Command Palette",
+		Title:           "WinKit 快速启动",
 		Panel:           true,
 		Hidden:          true,
 		Frameless:       true,
 		CornerRadius:    8, // DWM owns the outer clip, including at fractional DPI.
-		Width:           680,
-		Height:          460,
+		Width:           bounds.Width,
+		Height:          bounds.Height,
 		DisableResize:   true,
 		BackgroundColor: "light-dark(#fbfcff, #191e29)",
 		URL:             "/?mode=palette",
@@ -919,13 +954,12 @@ func (a *winKitApp) presentPalette() {
 		a.panelIdle = nil
 	}
 	a.paletteEngine.EnsureApps()
-	if a.panelWin == nil {
-		a.createPalette()
-	}
 	d := mygo.Screen.DisplayNearestPoint(mygo.Screen.CursorScreenPoint())
-	area := d.WorkArea
-	w, h := min(680, area.Width), min(460, area.Height)
-	a.panelWin.SetBounds(mygo.Rectangle{X: area.X + (area.Width-w)/2, Y: area.Y + (area.Height-h)/4, Width: w, Height: h})
+	bounds := launcherBounds(d.WorkArea)
+	if a.panelWin == nil {
+		a.createPalette(bounds)
+	}
+	a.panelWin.SetBounds(bounds)
 	a.panelWin.Show()
 	a.panelWin.Focus()
 	_ = PaletteOpened.Emit(a.panelWin, true)
@@ -944,6 +978,7 @@ func (a *winKitApp) openMainWindow(tab string, search string) {
 		if a.quitting {
 			return
 		}
+		a.cancelMainIdle()
 		if a.mainWin == nil {
 			a.createMainWindow(tab, search, false)
 			return
@@ -966,6 +1001,8 @@ func (a *winKitApp) openMainWindow(tab string, search string) {
 
 func (a *winKitApp) setupTray() {
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		a.cancelMainIdle()
+		a.paletteEngine.Close()
 		a.keymapEngine.Stop()
 		if a.tray != nil {
 			a.tray.Destroy()
@@ -991,14 +1028,13 @@ func (a *winKitApp) syncTrayMenu() {
 	if a.tray == nil {
 		return
 	}
-	cfg := a.store.Get()
 	a.mu.RLock()
 	activeShortcut := a.activeShortcut
 	activeCapture := a.activeCapture
 	a.mu.RUnlock()
 	items := []*mygo.MenuItem{
 		{
-			Label:       "打开命令面板",
+			Label:       "快速启动",
 			Accelerator: activeShortcut,
 			Click:       func(*mygo.MenuItem, *mygo.Window) { a.showPalette() },
 		},
@@ -1020,9 +1056,10 @@ func (a *winKitApp) syncTrayMenu() {
 			ID:      "keymap-toggle",
 			Label:   "启用键盘映射",
 			Type:    mygo.MenuItemCheckbox,
-			Checked: cfg.KeymapEnabled,
+			Checked: a.keymapEngine.Status().Enabled,
 			Click: func(it *mygo.MenuItem, _ *mygo.Window) {
-				go func() { _, _ = KeymapService{}.SetEnabled(it.Checked) }()
+				enabled := it.Checked
+				go func() { _, _ = KeymapService{}.SetEnabled(enabled) }()
 			},
 		},
 		{

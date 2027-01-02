@@ -154,6 +154,7 @@ export interface OverviewState {
   theme: string;
   indexedApps: number;
   keymapStatus: Status;
+  configNotice?: string;
   dataDir: string;
   showSystemApps: boolean;
   trashLeftovers: boolean;
@@ -216,6 +217,12 @@ export interface ScanResult {
   scannedDirs: number;
 }
 
+export interface SearchResult {
+  items: ResultItem[];
+  loading: boolean;
+  failed: boolean;
+}
+
 export interface Setting {
   canRestore?: boolean;
   id: string;
@@ -261,12 +268,12 @@ export const AppService = {
   clearRecentApps: bind<[], void>("AppService.ClearRecentApps", () => []),
   /** GetOverview returns live status and configuration for the Overview dashboard. */
   getOverview: bind<[], OverviewState>("AppService.GetOverview", () => []),
-  /** HidePalette hides the floating Command Palette panel. */
+  /** HidePalette hides the floating Quick Launch panel. */
   hidePalette: bind<[], void>("AppService.HidePalette", () => []),
   modelDownload: bind<[string], ModelProgress>("AppService.ModelDownload", (action: string) => [action]),
   /** OpenDataDir opens WinKit's configuration and backup directory in Explorer. */
   openDataDir: bind<[], void>("AppService.OpenDataDir", () => []),
-  /** OpenPalette displays the floating Command Palette panel. */
+  /** OpenPalette displays the floating Quick Launch panel. */
   openPalette: bind<[], void>("AppService.OpenPalette", () => []),
   /** SetOpenAtLogin enables or disables starting WinKit when Windows signs in. */
   setOpenAtLogin: bind<[boolean], OverviewState>("AppService.SetOpenAtLogin", (enabled: boolean) => [enabled]),
@@ -283,7 +290,7 @@ export const AppService = {
    * with an unrelated combination when another application owns it.
    */
   updateCaptureShortcut: bind<[string], OverviewState>("AppService.UpdateCaptureShortcut", (shortcut: string) => [shortcut]),
-  /** UpdatePaletteShortcut changes the global hotkey that summons the Command Palette. */
+  /** UpdatePaletteShortcut changes the global hotkey that opens Quick Launch. */
   updatePaletteShortcut: bind<[string], OverviewState>("AppService.UpdatePaletteShortcut", (shortcut: string) => [shortcut]),
 } as const;
 
@@ -317,18 +324,18 @@ export const CaptureService = {
   translationModel: bind<[boolean], ModelProgress>("CaptureService.TranslationModel", (start: boolean) => [start]),
 } as const;
 
-/** PaletteService powers the floating Command Palette panel. */
+/** PaletteService powers the floating Quick Launch panel. */
 export const PaletteService = {
   appAction: bind<[string, string], void>("PaletteService.AppAction", (id: string, action: string) => [id, action]),
-  /** Execute runs the chosen Command Palette result. */
+  /** Execute runs the chosen Quick Launch result. */
   execute: bind<[ResultItem], string>("PaletteService.Execute", (item: ResultItem) => [item]),
   /** GetIcon returns a base64 PNG data URI for an app path. */
   getIcon: bind<[string], string>("PaletteService.GetIcon", (path: string) => [path]),
   localTarget: bind<[string], string>("PaletteService.LocalTarget", (id: string) => [id]),
   /** Refresh triggers an asynchronous reload of installed apps. */
   refresh: bind<[], void>("PaletteService.Refresh", () => []),
-  /** Search returns ranked Command Palette results for query. */
-  search: bind<[string], ResultItem[]>("PaletteService.Search", (query: string) => [query]),
+  /** Search returns ranked Quick Launch results for query. */
+  search: bind<[string], SearchResult>("PaletteService.Search", (query: string) => [query]),
 } as const;
 
 /** KeymapService manages Keyboard Manager rules and hook state. */
